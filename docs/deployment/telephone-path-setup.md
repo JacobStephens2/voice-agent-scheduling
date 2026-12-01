@@ -98,7 +98,7 @@ reports `admissionsPaused` for budget monitoring.
 
 ## Privacy and retention
 
-Application storage keeps structured operational records for 30 days: call id, masked caller number, called number, status, duration, verified model/reasoning, tool round-trip count, estimated micro-USD, and bounded error categories. When available, `modelReported` holds the last model string received from the provider, capped at 64 characters, including on mismatches. The service does not persist live audio, transcripts, recordings, names, or raw caller contact data. Durable booking identities and the usage ledger are kept only while they are needed for unresolved work, upcoming appointments, and accurate limits. Log cleanup never deletes Calendar appointments.
+Application storage keeps structured operational records for 30 days: call id, masked caller number, called number, status, duration, verified model/reasoning, tool round-trip count, estimated micro-USD, and bounded error categories. When the provider supplies a model identifier, `modelReported` preserves its spelling up to 64 characters, including on mismatches. The service does not persist live audio, transcripts, recordings, names, or raw caller contact data. Durable booking identities and the usage ledger are kept only while they are needed for unresolved work, upcoming appointments, and accurate limits. Log cleanup never deletes Calendar appointments.
 
 The process does not set `audio.input.transcription.model` on the xAI session, so it does not request live input transcripts. That application setting does not change provider-side retention:
 

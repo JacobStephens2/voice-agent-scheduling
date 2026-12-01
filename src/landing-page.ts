@@ -1,5 +1,5 @@
 import { isE164 } from "./phone.js";
-import { REQUIRED_MODEL } from "./session.js";
+import { REQUIRED_MODEL } from "./voice-model.js";
 
 export const REPOSITORY_URL = "https://github.com/JacobStephens2/voice-agent-scheduling";
 

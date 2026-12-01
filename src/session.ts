@@ -1,4 +1,7 @@
 import { SCHEDULING_TIMEZONE } from "./calendar/policy.js";
+import { REQUIRED_MODEL, REQUIRED_REASONING_EFFORT, resolveVoiceModel } from "./voice-model.js";
+
+export { REQUIRED_MODEL, REQUIRED_REASONING_EFFORT, resolveVoiceModel } from "./voice-model.js";
 
 export interface ToolDefinition {
   readonly type: "function";
@@ -63,14 +66,6 @@ export interface SessionOutcome {
   readonly durationWarningSent: boolean;
   readonly error?: string;
 }
-
-export const REQUIRED_MODEL = "grok-voice-3.0";
-export const REQUIRED_REASONING_EFFORT = "high";
-
-const MODEL_ALIASES = new Map([
-  ["grok-voice-latest", REQUIRED_MODEL],
-  [REQUIRED_MODEL, REQUIRED_MODEL],
-]);
 
 const DEFAULT_MAX_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_WARNING_LEAD_MS = 60 * 1000;
@@ -148,13 +143,6 @@ function sessionInstructions(
     return `${AVAILABILITY_INSTRUCTIONS} ${dateAnchor} ${durationInstructions} Do not claim that an appointment has been booked or written to a calendar.`;
   }
   return `${AVAILABILITY_INSTRUCTIONS} ${BOOKING_INSTRUCTIONS} ${dateAnchor} ${durationInstructions}`;
-}
-
-export function resolveVoiceModel(reported: unknown): string | undefined {
-  if (typeof reported !== "string") {
-    return undefined;
-  }
-  return MODEL_ALIASES.get(reported);
 }
 
 export function sipRealtimeUrl(callId: string): string {

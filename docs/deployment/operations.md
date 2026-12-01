@@ -25,8 +25,8 @@ curl -fsS -H "Authorization: Bearer $EVIDENCE_TOKEN" \
 ```
 
 Operational records are identifiers, outcomes, timing, usage, and bounded error
-categories. `modelReported` holds the provider model string when available
-and is capped at 64 characters. Records expire after 30 days.
+categories. `modelReported` holds the provider model identifier when available,
+capped at 64 characters. Records expire after 30 days.
 
 A bounded campaign snapshot (no audio/transcripts) is:
 

@@ -1,7 +1,7 @@
 import type { ProductionReadiness } from "./admission-policy.js";
 import type { StructuredCallEvidence } from "./evidence.js";
 
-const MASKED_CALLER = /^\+\d{1,3}\*\*\*\d{4}$/;
+const MASKED_CALLER = /^(?:\+\d{1,3}\*\*\*\d{4}|\*\*\*)$/;
 
 export const ACCEPTANCE_SCENARIOS = [
   { id: "ordinary-appointment", title: "An ordinary call creates one matching 30-minute busy appointment" },

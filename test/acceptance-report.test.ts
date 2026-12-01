@@ -75,6 +75,34 @@ describe("structured acceptance report", () => {
     expect(serialized).not.toContain("5555550177");
   });
 
+  it("includes the reported model for a mismatch when caller ID was withheld", () => {
+    const report = buildAcceptanceReport({
+      recordedAt: SAMPLE_EVIDENCE.recordedAt,
+      health: {
+        publicAdmission: true,
+        calendarWrites: true,
+        calendarSelected: true,
+        admissionsPaused: false,
+      },
+      evidence: [{
+        ...SAMPLE_EVIDENCE,
+        callerNumberMasked: "***",
+        status: "failed",
+        modelVerified: undefined,
+        modelReported: "grok-voice-think-fast-2.0",
+        error: "model_mismatch",
+      }],
+      syntheticSuite: { passed: 0, failed: 0 },
+      scenarios: [],
+      limitations: [],
+    });
+
+    expect(report.calls).toMatchObject([{
+      callerNumberMasked: "***",
+      modelReported: "grok-voice-think-fast-2.0",
+    }]);
+  });
+
   it("drops evidence that is not a masked operational record", () => {
     const report = buildAcceptanceReport({
       recordedAt: "2026-09-19T18:00:00.000Z",

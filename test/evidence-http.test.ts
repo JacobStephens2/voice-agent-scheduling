@@ -88,6 +88,23 @@ describe("Scheduling call evidence HTTP cleanup", () => {
     expect(createCallEvidence({ dataDir }).list()).toMatchObject([expected]);
   });
 
+  it("omits malformed model metadata from durable evidence", async () => {
+    const dataDir = temporaryDirectory();
+    const { app, listing } = await startServer(dataDir);
+    const callId = "malformed-model-http";
+    const socket = await admit(app, callId);
+    socket.receive({
+      type: "session.created",
+      session: { model: "Private Caller +12025550123" },
+    });
+    await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
+
+    const [record] = createCallEvidence({ dataDir }).list();
+    expect(record).toMatchObject({ status: "failed", error: "model_mismatch" });
+    expect(record).not.toHaveProperty("modelReported");
+    expect(await listing()).toEqual([record]);
+  });
+
   it("shares the configured usage rate, masks failures and preserves recorded outcomes across a server restart", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);

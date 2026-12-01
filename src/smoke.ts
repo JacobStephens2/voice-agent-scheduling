@@ -3,11 +3,12 @@
  * Does not assert incidental spoken wording.
  */
 
+import { REQUIRED_MODEL, REQUIRED_REASONING_EFFORT } from "./voice-model.ts";
+
 const targetUrl = process.env.SCHEDULER_URL || "http://127.0.0.1:3531";
 const timeoutMs = Number.parseInt(process.env.SMOKE_TIMEOUT_MS || "300000", 10);
 const evidenceToken = process.env.EVIDENCE_TOKEN;
 const startedAt = new Date().toISOString();
-const EXPECTED_MODEL = "grok-voice-3.0";
 
 if (!evidenceToken) {
   console.error("[smoke:pstn] EVIDENCE_TOKEN is required");
@@ -61,15 +62,15 @@ while (Date.now() < deadline) {
       );
       process.exit(1);
     }
-    if (match.modelVerified !== EXPECTED_MODEL) {
+    if (match.modelVerified !== REQUIRED_MODEL) {
       console.error(
-        `[smoke:pstn] FAILURE: Expected model ${EXPECTED_MODEL}, got '${match.modelVerified}'`,
+        `[smoke:pstn] FAILURE: Expected model ${REQUIRED_MODEL}, got '${match.modelVerified}'`,
       );
       process.exit(1);
     }
-    if (match.reasoningVerified !== "high") {
+    if (match.reasoningVerified !== REQUIRED_REASONING_EFFORT) {
       console.error(
-        `[smoke:pstn] FAILURE: Expected reasoning high, got '${match.reasoningVerified}'`,
+        `[smoke:pstn] FAILURE: Expected reasoning ${REQUIRED_REASONING_EFFORT}, got '${match.reasoningVerified}'`,
       );
       process.exit(1);
     }

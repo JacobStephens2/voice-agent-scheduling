@@ -10,6 +10,7 @@ export const OPERATIONAL_RECORDS_FILE = "operational-records.jsonl";
 const LEGACY_OPERATIONAL_RECORDS_FILE = "smoke-evidence.jsonl";
 const OPERATIONAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_REPORTED_MODEL_LENGTH = 64;
+const PROVIDER_MODEL_ID = /^[A-Za-z][A-Za-z0-9._:/-]*$/;
 
 export const OPERATIONAL_ERROR_CATEGORIES = [
   "duration_limit_reached",
@@ -70,7 +71,10 @@ export function createCallEvidence(options: {
   return {
     record(outcome: SessionOutcome, context: CallEvidenceContext): void {
       const error = boundedErrorCategory(outcome.error);
-      const modelReported = outcome.modelReported?.slice(0, MAX_REPORTED_MODEL_LENGTH);
+      const reported = outcome.modelReported;
+      const modelReported = typeof reported === "string" && PROVIDER_MODEL_ID.test(reported)
+        ? reported.slice(0, MAX_REPORTED_MODEL_LENGTH)
+        : undefined;
       const record: StructuredCallEvidence = {
         callId: context.callId,
         connectionRoute: DIRECT_SIP_ROUTE,
