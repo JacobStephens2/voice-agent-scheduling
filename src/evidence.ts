@@ -72,9 +72,13 @@ export function createCallEvidence(options: {
   return {
     record(outcome: SessionOutcome, context: CallEvidenceContext): void {
       const error = boundedErrorCategory(outcome.error);
-      const reported = outcome.modelReported;
-      const modelReported = typeof reported === "string" && PROVIDER_MODEL_ID.test(reported)
-        ? reported.slice(0, MAX_REPORTED_MODEL_LENGTH)
+      const reported = typeof outcome.modelReported === "string" ? outcome.modelReported : undefined;
+      const bounded = reported?.slice(0, MAX_REPORTED_MODEL_LENGTH);
+      // The stored value must pass the same guard as the reported one,
+      // or bounding could leave a bare number behind.
+      const modelReported = reported !== undefined && bounded !== undefined
+        && PROVIDER_MODEL_ID.test(reported) && PROVIDER_MODEL_ID.test(bounded)
+        ? bounded
         : undefined;
       const record: StructuredCallEvidence = {
         callId: context.callId,

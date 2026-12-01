@@ -157,6 +157,19 @@ describe.each(["memory", "durable"])("Scheduling call evidence (%s)", (mode) => 
     if (dataDir) expect(createCallEvidence({ dataDir }).list()).toEqual([expected]);
   });
 
+  it("omits a reported model whose bounded form is a bare number", () => {
+    const dataDir = mode === "durable" ? temporaryDirectory() : undefined;
+    const evidence = createCallEvidence({ dataDir, now: () => NOW });
+    const digits = "1".repeat(64);
+    evidence.record({ ...OUTCOME, modelReported: `${digits}a` }, CONTEXT);
+    expect(evidence.list()).toEqual([RECORD]);
+    expect(evidence.list()[0]).not.toHaveProperty("modelReported");
+    if (dataDir) {
+      expect(createCallEvidence({ dataDir }).list()).toEqual([RECORD]);
+      expect(readFileSync(join(dataDir, OPERATIONAL_RECORDS_FILE), "utf8")).not.toContain(digits);
+    }
+  });
+
   it("uses a fresh current instant by default", () => {
     const dataDir = mode === "durable" ? temporaryDirectory() : undefined;
     vi.useFakeTimers({ toFake: ["Date"] });
