@@ -24,9 +24,9 @@ Direct SIP is the evaluated production route for this slice:
 3. xAI `realtime.call.incoming` webhook to `https://scheduler.stephens.page/xai/sip-webhook`
 4. Application joins `wss://api.x.ai/v1/realtime?call_id=...&reasoning.effort=high`
 
-The SIP control WebSocket **ignores** the usual `model` query parameter when `call_id` is present. This service does not send `model=` on that URL. Model identity is taken from the provider's `session.created` / `session.updated` payload. `grok-voice-latest` is accepted only as the documented alias of `grok-voice-think-fast-2.0`. High reasoning is requested with the supported `reasoning.effort=high` query parameter and confirmed on `session.updated`.
+The SIP control WebSocket ignores the `model` query parameter when `call_id` is present. The service checks the model reported in `session.created` and `session.updated`. It requires Grok Voice 3.0 (`grok-voice-3.0`) and accepts `grok-voice-latest` as its documented alias. The service requests high reasoning with `reasoning.effort=high` and verifies it in `session.updated`. [xAI Realtime API](https://docs.grok.com/developers/rest-api-reference/inference/voice), [xAI model selection](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech#model-selection)
 
-If a live call reports a different model, Direct SIP is unsuitable and the accepted fallback is a new LiveKit Cloud worker. There is no automatic mid-call failover.
+A different reported model ends the call with `model_mismatch`. The line stays down for that model until the required model is deliberately updated. A LiveKit worker would still call the same xAI voice generation and require the same model update. Rerun the [production acceptance campaign](production-acceptance.md) on the new model after changing the requirement.
 
 ## Public admission
 
@@ -39,12 +39,13 @@ additional-provider-cost target (the already-paid server is excluded).
 
 ### Validated rates
 
-List prices checked 2026-09-07; account rates, geography, taxes, and
-billing granularity can change the actual bill:
+Telnyx list prices were checked on 2026-09-07 and the Grok Voice 3.0 audio
+rate on 2026-12-01. Account rates, geography, taxes, and billing granularity
+can change the actual bill.
 
 | Component | Rate | Source |
 | --- | --- | --- |
-| xAI Grok voice audio | $0.08/minute | [xAI pricing](https://docs.x.ai/developers/pricing) |
+| xAI Grok Voice 3.0 audio | $0.08/minute | [xAI pricing](https://docs.grok.com/developers/models/speech-to-speech) |
 | Telnyx local inbound SIP | from $0.0032/minute | [Telnyx SIP pricing](https://telnyx.com/pricing/elastic-sip) |
 | Dedicated Telnyx number | from $1/month fixed | [Telnyx SIP pricing](https://telnyx.com/pricing/elastic-sip) |
 
@@ -97,7 +98,7 @@ reports `admissionsPaused` for budget monitoring.
 
 ## Privacy and retention
 
-Application storage keeps structured operational records for 30 days: call id, masked caller number, called number, status, duration, verified model/reasoning, tool round-trip count, estimated micro-USD, and bounded error categories. It does not persist live audio, transcripts, recordings, names, or raw caller contact data. Durable booking identities and the usage ledger are kept only while they are needed for unresolved work, upcoming appointments, and accurate limits. Log cleanup never deletes Calendar appointments.
+Application storage keeps structured operational records for 30 days: call id, masked caller number, called number, status, duration, verified model/reasoning, tool round-trip count, estimated micro-USD, and bounded error categories. When available, `modelReported` holds the last model string received from the provider, capped at 64 characters, including on mismatches. The service does not persist live audio, transcripts, recordings, names, or raw caller contact data. Durable booking identities and the usage ledger are kept only while they are needed for unresolved work, upcoming appointments, and accurate limits. Log cleanup never deletes Calendar appointments.
 
 The process does not set `audio.input.transcription.model` on the xAI session, so it does not request live input transcripts. That application setting does not change provider-side retention:
 

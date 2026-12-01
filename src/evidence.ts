@@ -9,6 +9,7 @@ export const OPERATIONAL_RECORDS_FILE = "operational-records.jsonl";
 /** Pre-maintenance filename; still read so existing data directories keep their records. */
 const LEGACY_OPERATIONAL_RECORDS_FILE = "smoke-evidence.jsonl";
 const OPERATIONAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_REPORTED_MODEL_LENGTH = 64;
 
 export const OPERATIONAL_ERROR_CATEGORIES = [
   "duration_limit_reached",
@@ -29,6 +30,7 @@ export interface StructuredCallEvidence {
   readonly status: "completed" | "failed";
   readonly durationMs: number;
   readonly modelVerified?: string;
+  readonly modelReported?: string;
   readonly reasoningVerified?: string;
   readonly toolRoundTrips: number;
   readonly estimatedCostMicroUsd: number;
@@ -68,6 +70,7 @@ export function createCallEvidence(options: {
   return {
     record(outcome: SessionOutcome, context: CallEvidenceContext): void {
       const error = boundedErrorCategory(outcome.error);
+      const modelReported = outcome.modelReported?.slice(0, MAX_REPORTED_MODEL_LENGTH);
       const record: StructuredCallEvidence = {
         callId: context.callId,
         connectionRoute: DIRECT_SIP_ROUTE,
@@ -76,6 +79,7 @@ export function createCallEvidence(options: {
         status: outcome.status,
         durationMs: outcome.durationMs,
         modelVerified: outcome.modelVerified,
+        ...(modelReported === undefined ? {} : { modelReported }),
         reasoningVerified: outcome.reasoningVerified,
         toolRoundTrips: outcome.toolRoundTrips,
         estimatedCostMicroUsd: estimateCallCostMicroUsd(outcome.durationMs, perMinuteMicroUsd),

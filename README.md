@@ -10,7 +10,7 @@ Callers dial a dedicated Telnyx number. The agent identifies itself as Jacob's s
 
 1. A dedicated Telnyx number forwards the call over SIP to `sip.voice.x.ai`.
 2. xAI posts a signed `realtime.call.incoming` webhook to `/xai/sip-webhook`. The service checks the signature, the caller allowlist, the concurrent-call limit, and the monthly budget before admitting the call.
-3. The service joins the call's realtime WebSocket, verifies the provider reports `grok-voice-think-fast-2.0` with high reasoning effort, and anchors the session to today's Eastern date.
+3. The service joins the call's realtime WebSocket, verifies the provider reports Grok Voice 3.0 (`grok-voice-3.0` or its documented alias `grok-voice-latest`) with high reasoning effort, and anchors the session to today's Eastern date.
 4. The model uses three tools: `check_availability`, `propose_appointment`, and `confirm_appointment`. A confirmation is rejected unless the full readback finished and the caller agreed.
 5. The confirmed appointment is inserted into the selected Google Calendar. Durable booking records let a restarted process reconcile uncertain operations without ever creating a duplicate event.
 
@@ -43,7 +43,7 @@ The service listens on `127.0.0.1:3531` behind the `https://scheduler.stephens.p
 | `GET /` | Public landing page; shows `SCHEDULING_PUBLIC_PHONE_NUMBER` only while public admission is on and admissions are not paused |
 | `POST /xai/sip-webhook` | Signed incoming-call webhook from xAI |
 | `GET /health` | Status, active call count, admission pause, public/writes/selection flags |
-| `GET /evidence` | Structured per-call evidence with masked caller numbers (`EVIDENCE_TOKEN` bearer) |
+| `GET /evidence` | Structured per-call evidence with masked caller numbers and the model the provider reported, when available (`EVIDENCE_TOKEN` bearer) |
 | `POST /maintenance/pause` | Stop new admissions (`EVIDENCE_TOKEN` bearer) |
 | `POST /maintenance/resume` | Resume admissions after an operator pause (`EVIDENCE_TOKEN` bearer) |
 | `POST /maintenance/cleanup` | Purge operational records older than 30 days without deleting Calendar events (`EVIDENCE_TOKEN` bearer) |

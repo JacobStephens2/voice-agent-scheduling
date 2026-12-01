@@ -11,7 +11,7 @@ import type { ProposeResult } from "../src/calendar/booking-proposal.js";
 import type { AppointmentBookingCall, BookingToolResult } from "../src/calendar/booking-tool.js";
 
 export const WEBHOOK_SECRET = "whsec_dGVzdHNlY3JldGZvcnNpZ25pbmd3ZWI=";
-export const REQUIRED_MODEL = "grok-voice-think-fast-2.0";
+export const REQUIRED_MODEL = "grok-voice-3.0";
 export const TEST_EVENT_ID = "0123456789abcdef0123456789abcdef";
 export const TEST_OPERATION_ID = "fedcba9876543210fedcba9876543210";
 

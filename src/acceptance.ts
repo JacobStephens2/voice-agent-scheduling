@@ -48,6 +48,7 @@ export interface AcceptanceReport {
   readonly observed: {
     readonly connectionRoute?: string;
     readonly modelVerified?: string;
+    readonly modelReported?: string;
     readonly reasoningVerified?: string;
     readonly callCount: number;
     readonly totalDurationMs: number;
@@ -61,6 +62,7 @@ export interface AcceptanceReport {
     | "status"
     | "durationMs"
     | "modelVerified"
+    | "modelReported"
     | "reasoningVerified"
     | "toolRoundTrips"
     | "estimatedCostMicroUsd"
@@ -84,6 +86,7 @@ function projectEvidence(entry: StructuredCallEvidence): AcceptanceReport["calls
     status: entry.status,
     durationMs: entry.durationMs,
     modelVerified: entry.modelVerified,
+    modelReported: entry.modelReported,
     reasoningVerified: entry.reasoningVerified,
     toolRoundTrips: entry.toolRoundTrips,
     estimatedCostMicroUsd: entry.estimatedCostMicroUsd,
@@ -111,6 +114,7 @@ export function buildAcceptanceReport(input: {
     observed: {
       connectionRoute: latest?.connectionRoute,
       modelVerified: latest?.modelVerified,
+      modelReported: latest?.modelReported,
       reasoningVerified: latest?.reasoningVerified,
       callCount: calls.length,
       totalDurationMs: calls.reduce((sum, entry) => sum + entry.durationMs, 0),

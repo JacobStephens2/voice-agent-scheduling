@@ -9,14 +9,13 @@ import { createCallLifecycleManager, type CallLifecycleManagerOptions } from "..
 import { createSyntheticAvailabilityTool } from "../src/synthetic-calendar.js";
 import { FakeRealtimeSocket } from "./fake-socket.js";
 import {
+  REQUIRED_MODEL,
   WEBHOOK_SECRET,
   incomingCallPayload,
   recordedEvidence,
   seedPendingAppointmentRecovery,
   signedHeaders,
 } from "./helpers.js";
-
-const REQUIRED_MODEL = "grok-voice-think-fast-2.0";
 
 function createManager(options: {
   sockets: FakeRealtimeSocket[];
@@ -535,6 +534,36 @@ describe("scheduling call lifecycle", () => {
     expect(manager.activeCallCount()).toBe(0);
   });
 
+  it("admits a SIP session reporting Grok Voice 3.0", async () => {
+    const sockets: FakeRealtimeSocket[] = [];
+    const manager = createManager({ sockets });
+    const callId = "call-grok-voice-3";
+
+    const response = await manager.handleWebhook(signedHeaders(incomingCallPayload({ callId })));
+    expect(response.statusCode).toBe(200);
+    const socket = sockets[0]!;
+    socket.receive({ type: "session.created", session: { model: "grok-voice-3.0" } });
+    const update = socket.messageOfType("session.update");
+    if (update) {
+      socket.receive({
+        type: "session.updated",
+        session: { model: "grok-voice-3.0", reasoning: { effort: "high" } },
+      });
+    }
+    socket.close();
+
+    const evidence = await recordedEvidence(() => manager.listEvidence(), callId);
+    expect({ ...evidence, error: evidence.error, updateSent: update !== undefined }).toMatchObject({
+      status: "completed",
+      modelVerified: "grok-voice-3.0",
+      modelReported: "grok-voice-3.0",
+      reasoningVerified: "high",
+      error: undefined,
+      updateSent: true,
+    });
+    expect(socket.messageOfType("response.create")).toBeDefined();
+  });
+
   it("verifies the model from session.updated when session.created omits it", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const manager = createManager({ sockets });
@@ -554,9 +583,10 @@ describe("scheduling call lifecycle", () => {
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-late-model");
     expect(evidence?.status).toBe("completed");
     expect(evidence?.modelVerified).toBe(REQUIRED_MODEL);
+    expect(evidence?.modelReported).toBe(REQUIRED_MODEL);
   });
 
-  it("accepts grok-voice-latest as the documented alias for grok-voice-think-fast-2.0", async () => {
+  it("accepts grok-voice-latest as the documented alias for Grok Voice 3.0", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const manager = createManager({ sockets });
     const payload = incomingCallPayload({ callId: "call-alias" });
@@ -578,6 +608,7 @@ describe("scheduling call lifecycle", () => {
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-alias");
     expect(evidence?.status).toBe("completed");
     expect(evidence?.modelVerified).toBe(REQUIRED_MODEL);
+    expect(evidence?.modelReported).toBe("grok-voice-latest");
     expect(evidence?.reasoningVerified).toBe("high");
   });
 
@@ -591,12 +622,13 @@ describe("scheduling call lifecycle", () => {
     );
     sockets[0]!.receive({
       type: "session.created",
-      session: { model: "grok-voice-think-fast-1.0" },
+      session: { model: "grok-voice-think-fast-2.0" },
     });
 
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-wrong-model");
     expect(evidence?.status).toBe("failed");
     expect(evidence?.error).toBe("model_mismatch");
+    expect(evidence?.modelReported).toBe("grok-voice-think-fast-2.0");
     expect(manager.activeCallCount()).toBe(0);
   });
 

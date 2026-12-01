@@ -65,6 +65,29 @@ afterEach(async () => {
 });
 
 describe("Scheduling call evidence HTTP cleanup", () => {
+  it("exposes the bounded model reported on a mismatched session update", async () => {
+    const dataDir = temporaryDirectory();
+    const { app, listing } = await startServer(dataDir);
+    const callId = "model-mismatch-http";
+    const socket = await admit(app, callId);
+    const boundedModel = "grok-voice-".padEnd(64, "x");
+    socket.receive({ type: "session.created", session: { model: "grok-voice-3.0" } });
+    socket.receive({
+      type: "session.updated",
+      session: { model: `${boundedModel}-truncated`, reasoning: { effort: "high" } },
+    });
+    await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
+
+    const expected = {
+      callId,
+      status: "failed",
+      error: "model_mismatch",
+      modelReported: boundedModel,
+    };
+    expect(await listing()).toMatchObject([expected]);
+    expect(createCallEvidence({ dataDir }).list()).toMatchObject([expected]);
+  });
+
   it("shares the configured usage rate, masks failures and preserves recorded outcomes across a server restart", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);

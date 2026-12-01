@@ -56,6 +56,7 @@ export interface SessionOutcome {
   readonly callId: string;
   readonly status: "completed" | "failed";
   readonly modelVerified?: string;
+  readonly modelReported?: string;
   readonly reasoningVerified?: string;
   readonly toolRoundTrips: number;
   readonly durationMs: number;
@@ -63,13 +64,13 @@ export interface SessionOutcome {
   readonly error?: string;
 }
 
-export const REQUIRED_MODEL = "grok-voice-think-fast-2.0";
+export const REQUIRED_MODEL = "grok-voice-3.0";
 export const REQUIRED_REASONING_EFFORT = "high";
 
-const MODEL_ALIASES: Readonly<Record<string, string>> = {
-  "grok-voice-latest": REQUIRED_MODEL,
-  [REQUIRED_MODEL]: REQUIRED_MODEL,
-};
+const MODEL_ALIASES = new Map([
+  ["grok-voice-latest", REQUIRED_MODEL],
+  [REQUIRED_MODEL, REQUIRED_MODEL],
+]);
 
 const DEFAULT_MAX_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_WARNING_LEAD_MS = 60 * 1000;
@@ -153,7 +154,7 @@ export function resolveVoiceModel(reported: unknown): string | undefined {
   if (typeof reported !== "string") {
     return undefined;
   }
-  return MODEL_ALIASES[reported];
+  return MODEL_ALIASES.get(reported);
 }
 
 export function sipRealtimeUrl(callId: string): string {
@@ -161,10 +162,6 @@ export function sipRealtimeUrl(callId: string): string {
   url.searchParams.set("call_id", callId);
   url.searchParams.set("reasoning.effort", REQUIRED_REASONING_EFFORT);
   return url.toString();
-}
-
-function unexpectedModelError(reported: unknown): string {
-  return `Expected model ${REQUIRED_MODEL}, but provider returned ${String(reported)}`;
 }
 
 function websocketFailure(error: unknown): string {
@@ -319,6 +316,7 @@ export function createTelephoneSession(options: {
       return new Promise((resolve, reject) => {
         const startedAt = Date.now();
         let modelVerified: string | undefined;
+        let modelReported: string | undefined;
         let reasoningVerified: string | undefined;
         let toolRoundTrips = 0;
         let finished = false;
@@ -362,6 +360,7 @@ export function createTelephoneSession(options: {
             callId: options.callId,
             status,
             modelVerified,
+            modelReported,
             reasoningVerified,
             toolRoundTrips,
             durationMs: Date.now() - startedAt,
@@ -439,37 +438,33 @@ export function createTelephoneSession(options: {
           }
 
           switch (event.type) {
-            case "session.created": {
-              const session = event.session as { model?: unknown } | undefined;
-              if (session?.model !== undefined) {
-                const resolved = resolveVoiceModel(session.model);
-                if (!resolved) {
-                  finish("failed", unexpectedModelError(session.model));
-                  return;
-                }
-                modelVerified = resolved;
-              }
-              socket?.send(
-                sessionUpdatePayload(
-                  options.availabilityTool,
-                  options.booking,
-                  maxDurationMs,
-                  options.referenceTime ?? new Date(),
-                ),
-              );
-              break;
-            }
+            case "session.created":
             case "session.updated": {
               const session = event.session as
                 | { model?: unknown; reasoning?: { effort?: unknown } }
                 | undefined;
-              if (session?.model !== undefined) {
-                const resolved = resolveVoiceModel(session.model);
+              const reported = session?.model;
+              if (reported !== undefined) {
+                if (typeof reported === "string") {
+                  modelReported = reported;
+                }
+                const resolved = resolveVoiceModel(reported);
                 if (!resolved) {
-                  finish("failed", unexpectedModelError(session.model));
+                  finish("failed", `Expected model ${REQUIRED_MODEL}, but provider reported a different model`);
                   return;
                 }
                 modelVerified = resolved;
+              }
+              if (event.type === "session.created") {
+                socket?.send(
+                  sessionUpdatePayload(
+                    options.availabilityTool,
+                    options.booking,
+                    maxDurationMs,
+                    options.referenceTime ?? new Date(),
+                  ),
+                );
+                break;
               }
               if (session?.reasoning?.effort === REQUIRED_REASONING_EFFORT) {
                 reasoningVerified = REQUIRED_REASONING_EFFORT;

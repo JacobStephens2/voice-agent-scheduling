@@ -9,7 +9,8 @@ const SAMPLE_EVIDENCE: StructuredCallEvidence = {
   calledNumber: "+18005550199",
   status: "completed",
   durationMs: 27619,
-  modelVerified: "grok-voice-think-fast-2.0",
+  modelVerified: "grok-voice-3.0",
+  modelReported: "grok-voice-latest",
   reasoningVerified: "high",
   toolRoundTrips: 3,
   estimatedCostMicroUsd: 36825,
@@ -45,7 +46,8 @@ describe("structured acceptance report", () => {
     expect(report.syntheticSuite).toEqual({ passed: 120, failed: 0 });
     expect(report.observed).toEqual({
       connectionRoute: "direct_sip",
-      modelVerified: "grok-voice-think-fast-2.0",
+      modelVerified: "grok-voice-3.0",
+      modelReported: "grok-voice-latest",
       reasoningVerified: "high",
       callCount: 1,
       totalDurationMs: 27619,
@@ -55,6 +57,7 @@ describe("structured acceptance report", () => {
       callId: "call-accept-1",
       callerNumberMasked: "+1***0177",
       durationMs: 27619,
+      modelReported: "grok-voice-latest",
       estimatedCostMicroUsd: 36825,
     });
     expect(report.scenarios).toEqual([

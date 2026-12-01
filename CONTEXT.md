@@ -22,7 +22,7 @@ The process that validates an incoming Scheduling call delivery, provisionally h
 The process-owned protocol that validates restored scheduling state, preserves usage for interrupted Scheduling calls, and reconciles unresolved Appointment ledger identities before new Scheduling calls proceed. It owns the durable active-call claim that identifies an interrupted Scheduling call and releases its place after a restart.
 
 **Scheduling call evidence**:
-The scheduler's bounded operational record of a Scheduling call, containing identifiers, a masked caller number, the called number, outcome, timing, estimated usage and bounded error categories. It excludes names, raw callback numbers and speech, and is retained for 30 days.
+The scheduler's bounded operational record of a Scheduling call, containing identifiers, a masked caller number, the called number, outcome, timing, estimated usage and bounded error categories. It includes the model the provider reported and model and reasoning verification when available. It excludes names, raw callback numbers and speech, and is retained for 30 days.
 
 **Appointment**:
 A scheduled 30-minute phone conversation that Jacob initiates by calling the other person's callback number.
