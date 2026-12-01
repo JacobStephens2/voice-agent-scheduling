@@ -10,7 +10,8 @@ export const OPERATIONAL_RECORDS_FILE = "operational-records.jsonl";
 const LEGACY_OPERATIONAL_RECORDS_FILE = "smoke-evidence.jsonl";
 const OPERATIONAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_REPORTED_MODEL_LENGTH = 64;
-const PROVIDER_MODEL_ID = /^[A-Za-z][A-Za-z0-9._:/-]*$/;
+// Requiring a letter keeps bare phone numbers out of model metadata.
+const PROVIDER_MODEL_ID = /^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
 export const OPERATIONAL_ERROR_CATEGORIES = [
   "duration_limit_reached",

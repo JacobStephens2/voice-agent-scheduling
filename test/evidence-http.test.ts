@@ -65,16 +65,20 @@ afterEach(async () => {
 });
 
 describe("Scheduling call evidence HTTP cleanup", () => {
-  it("exposes the bounded model reported on a mismatched session update", async () => {
+  const boundedModel = "grok-voice-".padEnd(64, "x");
+
+  it.each([
+    { name: "a truncated ID", reported: `${boundedModel}-truncated`, stored: boundedModel },
+    { name: "a digit-prefixed ID", reported: "3d-voice-preview", stored: "3d-voice-preview" },
+  ])("exposes $name reported on a mismatched session update", async ({ reported, stored }) => {
     const dataDir = temporaryDirectory();
     const { app, listing } = await startServer(dataDir);
     const callId = "model-mismatch-http";
     const socket = await admit(app, callId);
-    const boundedModel = "grok-voice-".padEnd(64, "x");
     socket.receive({ type: "session.created", session: { model: "grok-voice-3.0" } });
     socket.receive({
       type: "session.updated",
-      session: { model: `${boundedModel}-truncated`, reasoning: { effort: "high" } },
+      session: { model: reported, reasoning: { effort: "high" } },
     });
     await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
 
@@ -82,20 +86,23 @@ describe("Scheduling call evidence HTTP cleanup", () => {
       callId,
       status: "failed",
       error: "model_mismatch",
-      modelReported: boundedModel,
+      modelReported: stored,
     };
     expect(await listing()).toMatchObject([expected]);
     expect(createCallEvidence({ dataDir }).list()).toMatchObject([expected]);
   });
 
-  it("omits malformed model metadata from durable evidence", async () => {
+  it.each([
+    { name: "free text", model: "Private Caller +12025550123" },
+    { name: "a bare phone number", model: "12025550123" },
+  ])("omits $name reported as model metadata from durable evidence", async ({ model }) => {
     const dataDir = temporaryDirectory();
     const { app, listing } = await startServer(dataDir);
     const callId = "malformed-model-http";
     const socket = await admit(app, callId);
     socket.receive({
       type: "session.created",
-      session: { model: "Private Caller +12025550123" },
+      session: { model },
     });
     await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
 
