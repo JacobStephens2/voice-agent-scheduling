@@ -52,7 +52,7 @@ Keep `ALLOWED_CALLER_NUMBERS` set. Use a test calendar as
 Google's `primary` alias is the production destination only after that.
 
 For each scenario, place the call, hang up, and keep `/evidence` (masked
-caller, model, reasoning, duration, estimated micro-USD). Never store
+caller, reported and verified model, reasoning, duration, estimated micro-USD). Never store
 recordings or transcripts.
 
 | id | What to verify live |
@@ -72,9 +72,13 @@ recordings or transcripts.
 | inbox-notifications | Check the authorized account inbox: no invitation, update, or reminder email. API configuration alone is not enough |
 | jacob-will-call | Caller hears that Jacob will call the confirmed callback number |
 
-Direct SIP must report `grok-voice-think-fast-2.0` and high reasoning. If a live
-call reports a different model, stop; the accepted alternative is a new LiveKit
-Cloud worker, not a silent rule change.
+Direct SIP must verify `grok-voice-3.0` with high reasoning. Run
+`npm run smoke:pstn` on an availability call and on a booking call after the
+model change deploys. A different reported model ends the call with
+`model_mismatch` and leaves the line down for that model until the requirement
+is deliberately updated. LiveKit uses the same xAI voice generation and would
+also require a model update. Rerun this campaign on the new model whenever the
+required model changes.
 
 ## Production cutover
 

@@ -25,7 +25,8 @@ curl -fsS -H "Authorization: Bearer $EVIDENCE_TOKEN" \
 ```
 
 Operational records are identifiers, outcomes, timing, usage, and bounded error
-categories. They expire after 30 days.
+categories. `modelReported` holds the provider model identifier when available,
+capped at 64 characters. Records expire after 30 days.
 
 A bounded campaign snapshot (no audio/transcripts) is:
 
@@ -33,6 +34,15 @@ A bounded campaign snapshot (no audio/transcripts) is:
 SCHEDULER_URL=https://scheduler.stephens.page EVIDENCE_TOKEN=... \
   npm run acceptance:report
 ```
+
+## Voice model verification
+
+The required model is Grok Voice 3.0 (`grok-voice-3.0`) with high reasoning.
+For `model_mismatch`, check `modelReported` in `/evidence` or the campaign
+snapshot. Calls reporting a different model fail until the required model is
+deliberately updated. A LiveKit worker would use the same xAI voice generation
+and need that update too. Rerun [production acceptance](production-acceptance.md)
+after changing the required model.
 
 ## Pause and resume admissions
 
@@ -63,9 +73,8 @@ before a resume should survive the next restart. Budget exhaustion
 | `EVIDENCE_TOKEN` / `OPERATOR_TOKEN` | env file | Replace, restart. Old bearer tokens stop working immediately. Submit `OPERATOR_TOKEN` on the setup form; do not put it in the address bar |
 | `OPERATOR_EMAIL` | env file | Google account allowed to authorize Calendar. Unset uses `jacob@stephens.page`. A different verified email does not store a refresh token |
 
-After any credential change, confirm `/health` is healthy and that a
-an allowlisted smoke call still verifies `grok-voice-think-fast-2.0` with high
-reasoning.
+After any credential change, confirm `/health` is healthy and that an
+allowlisted smoke call still verifies `grok-voice-3.0` with high reasoning.
 
 ## Cost checks
 

@@ -3,6 +3,8 @@
  * Does not assert incidental spoken wording.
  */
 
+import { REQUIRED_MODEL, REQUIRED_REASONING_EFFORT } from "./voice-model.ts";
+
 const targetUrl = process.env.SCHEDULER_URL || "http://127.0.0.1:3531";
 const timeoutMs = Number.parseInt(process.env.SMOKE_TIMEOUT_MS || "300000", 10);
 const evidenceToken = process.env.EVIDENCE_TOKEN;
@@ -60,15 +62,15 @@ while (Date.now() < deadline) {
       );
       process.exit(1);
     }
-    if (match.modelVerified !== "grok-voice-think-fast-2.0") {
+    if (match.modelVerified !== REQUIRED_MODEL) {
       console.error(
-        `[smoke:pstn] FAILURE: Expected model grok-voice-think-fast-2.0, got '${match.modelVerified}'`,
+        `[smoke:pstn] FAILURE: Expected model ${REQUIRED_MODEL}, got '${match.modelVerified}'`,
       );
       process.exit(1);
     }
-    if (match.reasoningVerified !== "high") {
+    if (match.reasoningVerified !== REQUIRED_REASONING_EFFORT) {
       console.error(
-        `[smoke:pstn] FAILURE: Expected reasoning high, got '${match.reasoningVerified}'`,
+        `[smoke:pstn] FAILURE: Expected reasoning ${REQUIRED_REASONING_EFFORT}, got '${match.reasoningVerified}'`,
       );
       process.exit(1);
     }

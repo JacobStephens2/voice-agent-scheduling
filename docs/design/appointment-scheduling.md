@@ -46,12 +46,12 @@ Google exposes separate availability and event-creation operations. Serializing 
 
 The call-duration limit must not abandon a booking already confirmed by the caller. Give a brief warning before ending a long call, stop accepting a new booking confirmation at the cutoff, and finish any already-authorized write independently. Redirect off-topic requests to scheduling.
 
-Operational records contain call/operation identifiers, outcomes, timing, usage, and bounded error categories. Keep caller speech, names, and raw callback numbers out of those logs. Durable booking records retain the minimal associations needed to enforce the accepted rules while an operation or appointment remains relevant. Calendar events are not deleted by log cleanup. Provider-side retention is a separate setup check.
+Operational records contain call/operation identifiers, outcomes, timing, usage, bounded error categories, and the provider model string when available. Keep caller speech, names, and raw callback numbers out of those logs. Durable booking records retain the minimal associations needed to enforce the accepted rules while an operation or appointment remains relevant. Calendar events are not deleted by log cleanup. Provider-side retention is a separate setup check.
 
 ## Accepted architecture and evaluation path
 
 - Use a new dedicated number in the existing Telnyx account.
-- Evaluate Grok Voice Think Fast 2.0 High first. Use direct SIP if its exact model and practical call behavior can be verified; otherwise use LiveKit. Evaluate the other researched models if Grok fails the scheduling acceptance checks. This is an evaluation choice, not automatic failover during calls.
+- Use Direct SIP with Grok Voice 3.0 (`grok-voice-3.0`) and high reasoning. A model mismatch keeps the line down for that model until the model requirement is deliberately updated. LiveKit would call the same xAI voice generation and would also need a model update. Rerun [production acceptance](../deployment/production-acceptance.md) whenever the required model changes.
 - Run a separate scheduling service on the existing paid server, with its own process, credentials, durable data, and public HTTPS webhook endpoint when required. Jacob provided `ssh jacob@stephens.page` and explicitly authorized inspecting it.
 - Keep scheduling policy, Calendar authorization, and event writes in our application. Give the voice model narrow availability and booking tools.
 - Reuse the old project's telephone and deployment knowledge. Service separation is recorded in [ADR 0001](../adr/0001-isolate-the-scheduling-service.md).
@@ -65,7 +65,7 @@ Both connection options use SIP. The difference is where Telnyx sends the call:
 
 Direct SIP has fewer media components and avoids LiveKit charges. LiveKit adds a service and billing layer, while providing reusable call/model integrations and an explicit model setting in its xAI plugin. Version compatibility and actual call behavior still require verification. [xAI SIP guide](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech/sip), [LiveKit Telnyx integration](https://docs.livekit.io/telephony/start/providers/telnyx/), [xAI plugin](https://docs.livekit.io/agents/models/realtime/plugins/spacexai/), [LiveKit pricing](https://livekit.com/pricing)
 
-xAI's direct-SIP control WebSocket ignores the usual `model` parameter when a `call_id` is supplied. The supported method of selecting/verifying that SIP call's model remains to be established. This does not prove the call uses an older model. Resolve it before accepting direct SIP as the production route. [xAI API reference](https://docs.x.ai/developers/rest-api-reference/inference/voice)
+xAI's Direct SIP control WebSocket ignores the `model` parameter when `call_id` is supplied. The service verifies the provider-reported model on `session.created` and `session.updated` and accepts `grok-voice-latest` as the documented alias for Grok Voice 3.0. [xAI Realtime API](https://docs.grok.com/developers/rest-api-reference/inference/voice), [xAI model selection](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech#model-selection)
 
 ## Implementation and setup checks
 

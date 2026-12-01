@@ -9,6 +9,9 @@ export const OPERATIONAL_RECORDS_FILE = "operational-records.jsonl";
 /** Pre-maintenance filename; still read so existing data directories keep their records. */
 const LEGACY_OPERATIONAL_RECORDS_FILE = "smoke-evidence.jsonl";
 const OPERATIONAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_REPORTED_MODEL_LENGTH = 64;
+// Requiring a letter keeps bare phone numbers out of model metadata.
+const PROVIDER_MODEL_ID = /^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
 export const OPERATIONAL_ERROR_CATEGORIES = [
   "duration_limit_reached",
@@ -29,6 +32,7 @@ export interface StructuredCallEvidence {
   readonly status: "completed" | "failed";
   readonly durationMs: number;
   readonly modelVerified?: string;
+  readonly modelReported?: string;
   readonly reasoningVerified?: string;
   readonly toolRoundTrips: number;
   readonly estimatedCostMicroUsd: number;
@@ -68,6 +72,14 @@ export function createCallEvidence(options: {
   return {
     record(outcome: SessionOutcome, context: CallEvidenceContext): void {
       const error = boundedErrorCategory(outcome.error);
+      const reported = typeof outcome.modelReported === "string" ? outcome.modelReported : undefined;
+      const bounded = reported?.slice(0, MAX_REPORTED_MODEL_LENGTH);
+      // The stored value must pass the same guard as the reported one,
+      // or bounding could leave a bare number behind.
+      const modelReported = reported !== undefined && bounded !== undefined
+        && PROVIDER_MODEL_ID.test(reported) && PROVIDER_MODEL_ID.test(bounded)
+        ? bounded
+        : undefined;
       const record: StructuredCallEvidence = {
         callId: context.callId,
         connectionRoute: DIRECT_SIP_ROUTE,
@@ -76,6 +88,7 @@ export function createCallEvidence(options: {
         status: outcome.status,
         durationMs: outcome.durationMs,
         modelVerified: outcome.modelVerified,
+        ...(modelReported === undefined ? {} : { modelReported }),
         reasoningVerified: outcome.reasoningVerified,
         toolRoundTrips: outcome.toolRoundTrips,
         estimatedCostMicroUsd: estimateCallCostMicroUsd(outcome.durationMs, perMinuteMicroUsd),

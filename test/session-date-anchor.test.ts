@@ -3,7 +3,7 @@ import { createTelephoneSession } from "../src/session.js";
 import { createSyntheticAvailabilityTool } from "../src/synthetic-calendar.js";
 import { FakeRealtimeSocket } from "./fake-socket.js";
 
-const REQUIRED_MODEL = "grok-voice-think-fast-2.0";
+const REQUIRED_MODEL = "grok-voice-3.0";
 // Thursday, September 17, 2026, 10:00 AM Eastern.
 const REFERENCE_TIME = new Date("2026-09-17T14:00:00.000Z");
 

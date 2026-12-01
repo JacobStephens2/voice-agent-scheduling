@@ -65,6 +65,53 @@ afterEach(async () => {
 });
 
 describe("Scheduling call evidence HTTP cleanup", () => {
+  const boundedModel = "grok-voice-".padEnd(64, "x");
+
+  it.each([
+    { name: "a truncated ID", reported: `${boundedModel}-truncated`, stored: boundedModel },
+    { name: "a digit-prefixed ID", reported: "3d-voice-preview", stored: "3d-voice-preview" },
+  ])("exposes $name reported on a mismatched session update", async ({ reported, stored }) => {
+    const dataDir = temporaryDirectory();
+    const { app, listing } = await startServer(dataDir);
+    const callId = "model-mismatch-http";
+    const socket = await admit(app, callId);
+    socket.receive({ type: "session.created", session: { model: "grok-voice-3.0" } });
+    socket.receive({
+      type: "session.updated",
+      session: { model: reported, reasoning: { effort: "high" } },
+    });
+    await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
+
+    const expected = {
+      callId,
+      status: "failed",
+      error: "model_mismatch",
+      modelReported: stored,
+    };
+    expect(await listing()).toMatchObject([expected]);
+    expect(createCallEvidence({ dataDir }).list()).toMatchObject([expected]);
+  });
+
+  it.each([
+    { name: "free text", model: "Private Caller +12025550123" },
+    { name: "a bare phone number", model: "12025550123" },
+  ])("omits $name reported as model metadata from durable evidence", async ({ model }) => {
+    const dataDir = temporaryDirectory();
+    const { app, listing } = await startServer(dataDir);
+    const callId = "malformed-model-http";
+    const socket = await admit(app, callId);
+    socket.receive({
+      type: "session.created",
+      session: { model },
+    });
+    await recordedEvidence(() => app.lifecycleManager.listEvidence(), callId);
+
+    const [record] = createCallEvidence({ dataDir }).list();
+    expect(record).toMatchObject({ status: "failed", error: "model_mismatch" });
+    expect(record).not.toHaveProperty("modelReported");
+    expect(await listing()).toEqual([record]);
+  });
+
   it("shares the configured usage rate, masks failures and preserves recorded outcomes across a server restart", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);

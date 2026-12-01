@@ -1,4 +1,5 @@
 import { isE164 } from "./phone.js";
+import { REQUIRED_MODEL } from "./voice-model.js";
 
 export const REPOSITORY_URL = "https://github.com/JacobStephens2/voice-agent-scheduling";
 
@@ -138,7 +139,7 @@ export function renderLandingPage(options: LandingPageOptions): string {
     "<h2>Privacy</h2>",
     "<p>The service keeps no audio or transcripts. It stores only the appointment and short-lived call records, which expire after 30 days. The phone and voice providers (Telnyx and xAI) handle call data under their own retention policies.</p>",
     "<h2>How it works</h2>",
-    "<p>A Telnyx number forwards the call over SIP to xAI&#39;s <code>grok-voice-think-fast-2.0</code> realtime voice model. A small TypeScript service on Node.js admits the call, gives the model three tools (check availability, propose, confirm), and writes the event through the Google Calendar API. Durable booking records let a restarted process finish an interrupted booking without ever creating a duplicate event.</p>",
+    `<p>A Telnyx number forwards the call over SIP to xAI&#39;s <code>${escapeHtml(REQUIRED_MODEL)}</code> realtime voice model. A small TypeScript service on Node.js admits the call, gives the model three tools (check availability, propose, confirm), and writes the event through the Google Calendar API. Durable booking records let a restarted process finish an interrupted booking without ever creating a duplicate event.</p>`,
     "<footer>",
     `<p>Source code, design notes, and the issue trail are on <a href="${REPOSITORY_URL}">GitHub</a>.</p>`,
     "</footer>",
