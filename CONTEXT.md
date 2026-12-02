@@ -48,7 +48,7 @@ _Avoid_: Booking success
 The current Scheduling call's chosen Appointment details awaiting complete Readback and Booking confirmation; a valid replacement receives a new identity and resets Readback completion. Its transient details belong to one Scheduling call and are released when that call ends, after any confirmation requests accepted before the end have settled.
 
 **Readback**:
-The scheduling agent's complete spoken repetition of the current Appointment proposal's returned fields before asking for Booking confirmation.
+The scheduling agent's complete spoken repetition of the current Appointment proposal's returned fields, in natural spoken form (for example "Friday, December fourth, two to two thirty PM Eastern Time"), before asking for Booking confirmation. Each field counts as read back only when the agent's speech states that field's value; how it is phrased does not matter.
 
 **Appointment ledger**:
 The scheduler's durable record of each attempt to create an appointment and its outcome. It holds identities, start time, status and a salted callback-number hash, never caller speech, names or raw numbers.
