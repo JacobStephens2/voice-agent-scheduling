@@ -229,7 +229,7 @@ describe("scheduling call lifecycle", () => {
     }
   });
 
-  it("hangs up and settles a rejected Telephone session start before recording bounded evidence", async () => {
+  it("hangs up and settles a Telephone session startup failure before recording bounded evidence", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "scheduling-start-rejection-"));
     const sockets: FakeRealtimeSocket[] = [];
     const hangups: string[] = [];
@@ -283,6 +283,52 @@ describe("scheduling call lifecycle", () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("settles and records a cleanup failure once and admits a later Scheduling call", async () => {
+    const sockets: FakeRealtimeSocket[] = [];
+    const hangups: string[] = [];
+    const closeBooking = vi.fn()
+      .mockImplementationOnce(() => { throw new Error("private Appointment cleanup failure"); });
+    const manager = createManager({
+      sockets,
+      hangups,
+      booking: {
+        definitions: () => [],
+        openCall: () => ({
+          execute() {},
+          observe() {},
+          close: closeBooking,
+        }),
+      },
+    });
+    const callId = "call-cleanup-failure";
+    expect(await manager.handleWebhook(signedHeaders(incomingCallPayload({ callId })))).toEqual({
+      statusCode: 200,
+      body: '{"status":"admitted","call_id":"call-cleanup-failure"}',
+    });
+    expect(manager.budgetSnapshot().reservedMicroUsd).toBeGreaterThan(0);
+
+    sockets[0]!.close();
+    sockets[0]!.fail("duplicate terminal event");
+    await recordedEvidence(() => manager.listEvidence(), callId);
+
+    expect(manager.activeCallCount()).toBe(0);
+    expect(manager.budgetSnapshot().reservedMicroUsd).toBe(0);
+    expect(manager.listEvidence()).toMatchObject([
+      { callId, status: "failed", error: "coordinator_error" },
+    ]);
+    expect(hangups).toEqual([callId]);
+    expect(closeBooking).toHaveBeenCalledTimes(1);
+
+    const laterCallId = "call-after-cleanup-failure";
+    const later = await manager.handleWebhook(signedHeaders(incomingCallPayload({
+      callId: laterCallId,
+    }), { webhookId: "evt_after_cleanup_failure" }));
+    expect(later.statusCode).toBe(200);
+    sockets[1]!.close();
+    await recordedEvidence(() => manager.listEvidence(), laterCallId);
+    expect(manager.listEvidence().filter((entry) => entry.callId === callId)).toHaveLength(1);
   });
 
   it.each(["append", "projection"])("releases a call and settles usage once before evidence %s fails, without retrying finalization", async (failure) => {

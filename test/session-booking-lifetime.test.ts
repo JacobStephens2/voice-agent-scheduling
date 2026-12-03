@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppointmentBooking, type AppointmentBookingCall } from "../src/calendar/booking-tool.js";
 import { connectProductionRealtimeSocket } from "../src/lifecycle.js";
-import { createTelephoneSession } from "../src/session.js";
+import { runTelephoneSession } from "../src/session.js";
 import { createSyntheticAvailabilityTool } from "../src/synthetic-calendar.js";
 import { FakeRealtimeSocket } from "./fake-socket.js";
 import { completeReadback } from "./helpers.js";
@@ -14,11 +14,12 @@ import { completeReadback } from "./helpers.js";
 afterEach(() => vi.useRealTimers());
 
 describe("Scheduling call closes its Appointment booking interface", () => {
-  it("reports the Appointment startup error when the provider hangup also rejects", async () => {
+  it("resolves a bounded Appointment startup failure when the provider hangup also rejects", async () => {
     const setupError = new Error("Appointment setup failed");
     const hangups: string[] = [];
     const callId = "call-startup-failure";
-    const session = createTelephoneSession({
+    const connectWebSocket = vi.fn(() => { throw new Error("Unexpected Telephone socket"); });
+    const finished = runTelephoneSession({
       callId,
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -26,14 +27,20 @@ describe("Scheduling call closes its Appointment booking interface", () => {
         definitions: () => [],
         openCall() { throw setupError; },
       },
-      connectWebSocket() { throw new Error("Unexpected Telephone socket"); },
+      connectWebSocket,
       async hangupCall(id) {
         hangups.push(id);
         throw new Error("Provider hangup rejected");
       },
     });
 
-    await expect(session.start()).rejects.toBe(setupError);
+    await expect(finished).resolves.toMatchObject({
+      status: "failed",
+      error: "Coordinator unhandled error",
+      durationMs: 0,
+      toolRoundTrips: 0,
+    });
+    expect(connectWebSocket).not.toHaveBeenCalled();
     await setImmediate();
     expect(hangups).toEqual([callId]);
   });
@@ -49,7 +56,7 @@ describe("Scheduling call closes its Appointment booking interface", () => {
       });
       let call: AppointmentBookingCall | undefined;
       const socket = new FakeRealtimeSocket("test-socket", {});
-      const session = createTelephoneSession({
+      const finished = runTelephoneSession({
         callId: "session-lifetime",
         apiKey: "test-key",
         availabilityTool: createSyntheticAvailabilityTool(),
@@ -64,7 +71,6 @@ describe("Scheduling call closes its Appointment booking interface", () => {
           return socket;
         },
       });
-      const finished = session.start();
       if (!call) throw new Error("Expected booking to open before connection");
       const args = {
         callerName: "Ada Lovelace", callbackNumber: "+15551239876", callbackConfirmed: true,
@@ -103,12 +109,77 @@ class CutoffNoticeFailingSocket extends FakeRealtimeSocket {
   }
 }
 
+function receiveAvailabilityCall(socket: FakeRealtimeSocket, callId: string): void {
+  socket.receive({
+    type: "response.function_call_arguments.done",
+    name: "check_availability",
+    call_id: callId,
+    arguments: "{}",
+  });
+}
+
 describe("Telephone session finishes a caught callback failure", () => {
+  it("closes acquired resources when listener registration fails and retains that failure", async () => {
+    vi.useFakeTimers();
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const register = socket.on.bind(socket);
+    vi.spyOn(socket, "on").mockImplementation((event, listener) => {
+      if (event === "message") {
+        throw new Error("Cannot register message listener");
+      }
+      register(event, listener);
+    });
+    const closeSocket = vi.spyOn(socket, "close");
+    const closeBooking = vi.fn(() => { throw new Error("Private Appointment cleanup failure"); });
+    const hangupCall = vi.fn(() => new Promise<void>(() => {}));
+
+    await expect(runTelephoneSession({
+      callId: "call-listener-failure",
+      apiKey: "test-key",
+      availabilityTool: createSyntheticAvailabilityTool(),
+      booking: {
+        definitions: () => [],
+        openCall: () => ({ execute() {}, observe() {}, close: closeBooking }),
+      },
+      connectWebSocket: () => socket,
+      hangupCall,
+    })).resolves.toMatchObject({
+      status: "failed",
+      error: "WebSocket error: Cannot register message listener",
+      toolRoundTrips: 0,
+    });
+    expect(closeBooking).toHaveBeenCalledTimes(1);
+    expect(hangupCall).toHaveBeenCalledExactlyOnceWith("call-listener-failure");
+    expect(closeSocket).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("finishes as failed when an active scheduling tool rejects", async () => {
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const finished = runTelephoneSession({
+      callId: "call-tool-failure",
+      apiKey: "test-key",
+      availabilityTool: {
+        ...createSyntheticAvailabilityTool(),
+        async execute() { throw new Error("Private scheduling tool failure"); },
+      },
+      connectWebSocket: () => socket,
+    });
+
+    receiveAvailabilityCall(socket, "tool-failure");
+    expect(await finished).toMatchObject({
+      status: "failed",
+      error: "Scheduling tool failed",
+      toolRoundTrips: 0,
+    });
+    expect(socket.sent).toEqual([]);
+  });
+
   it("records a provider error event as Provider error without the provider payload", async () => {
     const payload = "caller callback +15551239876 and private speech";
     const hangups: string[] = [];
     const socket = new FakeRealtimeSocket("wss://example.test", {});
-    const session = createTelephoneSession({
+    const finished = runTelephoneSession({
       callId: "call-provider-error",
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -117,7 +188,6 @@ describe("Telephone session finishes a caught callback failure", () => {
         hangups.push(id);
       },
     });
-    const finished = session.start();
     socket.receive({ type: "error", error: { message: payload, transcript: payload } });
     const outcome = await finished;
     expect(outcome).toMatchObject({ status: "failed", error: "Provider error" });
@@ -131,7 +201,7 @@ describe("Telephone session finishes a caught callback failure", () => {
     vi.useFakeTimers();
     const hangups: string[] = [];
     const socket = new CutoffNoticeFailingSocket("wss://example.test", {});
-    const session = createTelephoneSession({
+    const finished = runTelephoneSession({
       callId: "call-cutoff-notice",
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -142,7 +212,6 @@ describe("Telephone session finishes a caught callback failure", () => {
         hangups.push(id);
       },
     });
-    const finished = session.start();
     await vi.advanceTimersByTimeAsync(1_000);
     const outcome = await finished;
     expect(outcome).toMatchObject({
@@ -160,7 +229,7 @@ describe("Telephone session finishes a caught callback failure", () => {
     socket.send = () => {
       throw new Error("warning send failed");
     };
-    const session = createTelephoneSession({
+    const finished = runTelephoneSession({
       callId: "call-warning-send",
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -171,7 +240,6 @@ describe("Telephone session finishes a caught callback failure", () => {
         hangups.push(id);
       },
     });
-    const finished = session.start();
     await vi.advanceTimersByTimeAsync(900);
     const outcome = await finished;
     expect(outcome).toMatchObject({
@@ -185,7 +253,7 @@ describe("Telephone session finishes a caught callback failure", () => {
   it("finishes the Scheduling call as failed when handling a provider message throws", async () => {
     const hangups: string[] = [];
     const socket = new FakeRealtimeSocket("wss://example.test", {});
-    const session = createTelephoneSession({
+    const finished = runTelephoneSession({
       callId: "call-message-throw",
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -206,7 +274,6 @@ describe("Telephone session finishes a caught callback failure", () => {
         hangups.push(id);
       },
     });
-    const finished = session.start();
     socket.receive({ type: "response.output_audio_transcript.delta", delta: "hello" });
     const outcome = await finished;
     expect(outcome).toMatchObject({
@@ -228,22 +295,21 @@ describe("Telephone session finishes a caught callback failure", () => {
     });
     const address = server.address() as AddressInfo;
     const hangups: string[] = [];
-    const session = createTelephoneSession({
-      callId: "call-handshake-timeout",
-      apiKey: "test-key",
-      availabilityTool: createSyntheticAvailabilityTool(),
-      maxDurationMs: 60_000,
-      warningLeadMs: 1_000,
-      connectWebSocket: () =>
-        connectProductionRealtimeSocket(`ws://127.0.0.1:${address.port}/`, {
-          Authorization: "Bearer test-key",
-        }),
-      async hangupCall(id) {
-        hangups.push(id);
-      },
-    });
     try {
-      const outcome = await session.start();
+      const outcome = await runTelephoneSession({
+        callId: "call-handshake-timeout",
+        apiKey: "test-key",
+        availabilityTool: createSyntheticAvailabilityTool(),
+        maxDurationMs: 60_000,
+        warningLeadMs: 1_000,
+        connectWebSocket: () =>
+          connectProductionRealtimeSocket(`ws://127.0.0.1:${address.port}/`, {
+            Authorization: "Bearer test-key",
+          }),
+        async hangupCall(id) {
+          hangups.push(id);
+        },
+      });
       expect(outcome).toMatchObject({
         status: "failed",
         error: "WebSocket error: Opening handshake has timed out",
@@ -257,4 +323,119 @@ describe("Telephone session finishes a caught callback failure", () => {
       });
     }
   }, 20_000);
+});
+
+describe("Telephone session stops processing at termination", () => {
+  it.each([
+    { ending: "disconnect", status: "completed", error: undefined },
+    { ending: "provider error", status: "failed", error: "Provider error" },
+    { ending: "cutoff", status: "completed", error: "duration_limit_reached" },
+  ])("ignores new messages and delayed tool settlements after $ending", async ({ ending, status, error }) => {
+    vi.useFakeTimers();
+    let resolveTool!: (value: unknown) => void;
+    let rejectTool!: (reason: Error) => void;
+    const success = new Promise((resolve) => { resolveTool = resolve; });
+    const failure = new Promise((_resolve, reject) => { rejectTool = reject; });
+    const execute = vi.fn().mockReturnValueOnce(success).mockReturnValueOnce(failure);
+    const observe = vi.fn();
+    const closeBooking = vi.fn();
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const finished = runTelephoneSession({
+      callId: "call-late-events",
+      apiKey: "test-key",
+      availabilityTool: { ...createSyntheticAvailabilityTool(), execute },
+      booking: {
+        definitions: () => [],
+        openCall: () => ({ execute() {}, observe, close: closeBooking }),
+      },
+      connectWebSocket: () => socket,
+      maxDurationMs: 1_000,
+      warningLeadMs: 100,
+    });
+    receiveAvailabilityCall(socket, "tool-in-flight-success");
+    receiveAvailabilityCall(socket, "tool-in-flight-error");
+    expect(execute).toHaveBeenCalledTimes(2);
+
+    if (ending === "disconnect") socket.close();
+    if (ending === "provider error") socket.receive({ type: "error" });
+    if (ending === "cutoff") await vi.advanceTimersByTimeAsync(1_000);
+    const terminalMessageCount = socket.sent.length;
+    const outcome = await finished;
+
+    receiveAvailabilityCall(socket, "tool-delivered-late");
+    socket.receive({ type: "response.output_audio_transcript.delta", delta: "late speech" });
+    socket.receive({ type: "response.done" });
+    resolveTool({ status: "available" });
+    rejectTool(new Error("Tool rejected after termination"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(observe).not.toHaveBeenCalled();
+    expect(closeBooking).toHaveBeenCalledTimes(1);
+    expect(socket.sent).toHaveLength(terminalMessageCount);
+    expect(outcome).toMatchObject({ status, error, toolRoundTrips: 0 });
+  });
+
+  it("claims the cutoff before sending its notice even when the socket calls back synchronously", async () => {
+    vi.useFakeTimers();
+    const availability = createSyntheticAvailabilityTool();
+    const execute = vi.spyOn(availability, "execute");
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const send = socket.send.bind(socket);
+    vi.spyOn(socket, "send").mockImplementation((data) => {
+      send(data);
+      if (noticeText(data)?.includes("limit is reached")) {
+        receiveAvailabilityCall(socket, "tool-during-cutoff-notice");
+        socket.close();
+        socket.fail("socket event after cutoff");
+      }
+    });
+    const hangupCall = vi.fn(async () => {});
+    const finished = runTelephoneSession({
+      callId: "call-reentrant-cutoff",
+      apiKey: "test-key",
+      availabilityTool: availability,
+      connectWebSocket: () => socket,
+      hangupCall,
+      maxDurationMs: 1_000,
+      warningLeadMs: 100,
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await finished).toMatchObject({
+      status: "completed",
+      error: "duration_limit_reached",
+      toolRoundTrips: 0,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(hangupCall).toHaveBeenCalledExactlyOnceWith("call-reentrant-cutoff");
+    expect(socket.sent).toHaveLength(3);
+  });
+
+  it.each(["duration warning", "tool reply"] as const)("stops a %s when the first write closes the socket", async (delivery) => {
+    vi.useFakeTimers();
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const send = socket.send.bind(socket);
+    vi.spyOn(socket, "send").mockImplementationOnce((data) => {
+      send(data);
+      socket.close();
+    });
+    const finished = runTelephoneSession({
+      callId: "call-reentrant-close",
+      apiKey: "test-key",
+      availabilityTool: createSyntheticAvailabilityTool(),
+      connectWebSocket: () => socket,
+      maxDurationMs: 1_000,
+      warningLeadMs: 100,
+    });
+
+    if (delivery === "duration warning") await vi.advanceTimersByTimeAsync(900);
+    else receiveAvailabilityCall(socket, "tool-closes-on-reply");
+
+    expect(await finished).toMatchObject({
+      status: "completed",
+      toolRoundTrips: delivery === "tool reply" ? 1 : 0,
+    });
+    expect(socket.sent).toHaveLength(1);
+  });
 });

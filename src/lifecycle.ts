@@ -26,8 +26,8 @@ import {
 } from "./recovery.js";
 import { createAppointmentLedger, type AppointmentLedger } from "./calendar/appointment-ledger.js";
 import {
-  createTelephoneSession,
   requestBestEffortHangup,
+  runTelephoneSession,
   type AvailabilityTool,
   type BookingTool,
   type ConnectWebSocket,
@@ -225,12 +225,21 @@ export function createCallLifecycleManager(
     persistOperatorPause(options.dataDir, true);
   }
   async function runAdmittedSession(
-    session: ReturnType<typeof createTelephoneSession>,
     allocation: Extract<AdmissionResult, { admitted: true }>,
   ): Promise<void> {
     let outcome: SessionOutcome;
     try {
-      outcome = await session.start();
+      outcome = await runTelephoneSession({
+        callId: allocation.callId,
+        apiKey: options.apiKey,
+        availabilityTool: options.availabilityTool,
+        booking: options.booking,
+        connectWebSocket,
+        hangupCall,
+        maxDurationMs: maxCallDurationMs,
+        warningLeadMs,
+        referenceTime: options.referenceTime,
+      });
     } catch {
       outcome = {
         callId: allocation.callId,
@@ -294,24 +303,13 @@ export function createCallLifecycleManager(
           return rejectWebhook("operator_paused");
         }
 
-        const session = createTelephoneSession({
-          callId: result.callId,
-          apiKey: options.apiKey,
-          availabilityTool: options.availabilityTool,
-          booking: options.booking,
-          connectWebSocket,
-          hangupCall,
-          maxDurationMs: maxCallDurationMs,
-          warningLeadMs,
-          referenceTime: options.referenceTime,
-        });
         const reservation = recovery.reserve(result.callId);
         if (!reservation.admitted) {
           return rejectWebhook(reservation.reason);
         }
 
         handedOff = true;
-        void runAdmittedSession(session, result);
+        void runAdmittedSession(result);
 
         return {
           statusCode: 200,

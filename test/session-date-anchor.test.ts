@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTelephoneSession } from "../src/session.js";
+import { runTelephoneSession } from "../src/session.js";
 import { createSyntheticAvailabilityTool } from "../src/synthetic-calendar.js";
 import { FakeRealtimeSocket } from "./fake-socket.js";
 
@@ -9,7 +9,7 @@ const REFERENCE_TIME = new Date("2026-09-17T14:00:00.000Z");
 
 async function sessionInstructionsText(referenceTime?: Date): Promise<string> {
   let socket: FakeRealtimeSocket | undefined;
-  const session = createTelephoneSession({
+  const outcome = runTelephoneSession({
     callId: "call-date-anchor-1",
     apiKey: "test-xai-key",
     availabilityTool: createSyntheticAvailabilityTool(),
@@ -19,7 +19,6 @@ async function sessionInstructionsText(referenceTime?: Date): Promise<string> {
     },
     ...(referenceTime === undefined ? {} : { referenceTime }),
   });
-  const outcome = session.start();
   socket!.receive({ type: "session.created", session: { model: REQUIRED_MODEL } });
   const update = socket!.messageOfType("session.update") as {
     session: { instructions: string };
