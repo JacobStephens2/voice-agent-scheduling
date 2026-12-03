@@ -70,7 +70,8 @@ export interface SessionOutcome {
 const DEFAULT_MAX_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_WARNING_LEAD_MS = 60 * 1000;
 
-export const DURATION_CUTOFF_STATUS = "duration_cutoff";
+const DURATION_LIMIT_REACHED = "duration_limit_reached";
+export const COORDINATOR_ERROR_MESSAGE = "Coordinator unhandled error";
 
 function callLimitLabel(maxDurationMs: number): string {
   return `${Math.max(1, Math.round(maxDurationMs / 60_000))}-minute`;
@@ -152,8 +153,12 @@ export function sipRealtimeUrl(callId: string): string {
   return url.toString();
 }
 
-function websocketFailure(error: unknown): string {
-  return `WebSocket error: ${error instanceof Error ? error.message : String(error)}`;
+function websocketFailure(error: unknown, prefix = "WebSocket error"): string {
+  try {
+    return `${prefix}: ${error instanceof Error ? error.message : String(error)}`;
+  } catch {
+    return prefix;
+  }
 }
 
 function sessionUpdatePayload(
@@ -208,42 +213,6 @@ function functionOutputMessages(toolCallId: string, result: unknown): string[] {
   ];
 }
 
-async function toolOutputMessages(
-  event: { name?: unknown; call_id?: unknown; arguments?: unknown },
-  options: {
-    availabilityTool: AvailabilityTool;
-    booking?: BookingTool;
-    bookingCall?: BookingCall;
-    referenceTime: Date | undefined;
-    isCutoffReached: () => boolean;
-    callLimitLabel: string;
-  },
-): Promise<string[] | undefined> {
-  if (typeof event.call_id !== "string" || typeof event.name !== "string") {
-    return undefined;
-  }
-  if (options.isCutoffReached() && event.name === "confirm_appointment") {
-    return functionOutputMessages(event.call_id, {
-      status: DURATION_CUTOFF_STATUS,
-      message: `The ${options.callLimitLabel} scheduling-call limit was reached. Do not create the appointment and do not claim it is booked. Invite the caller to call again.`,
-    });
-  }
-  const args = parseToolArgs(event.arguments);
-  if (event.name === "check_availability") {
-    const result = await options.availabilityTool.execute(
-      { date: asOptionalString(args.date), timezone: asOptionalString(args.timezone) },
-      { referenceTime: options.referenceTime },
-    );
-    return functionOutputMessages(event.call_id, result);
-  }
-  const bookingNames = new Set(options.booking?.definitions().map((tool) => tool.name) ?? []);
-  if (options.bookingCall && bookingNames.has(event.name)) {
-    const result = await options.bookingCall.execute(event.name, args);
-    return functionOutputMessages(event.call_id, result);
-  }
-  return undefined;
-}
-
 function asOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
@@ -286,7 +255,7 @@ export async function requestBestEffortHangup(
   }
 }
 
-export function createTelephoneSession(options: {
+export function runTelephoneSession(options: {
   callId: string;
   apiKey: string;
   availabilityTool: AvailabilityTool;
@@ -296,233 +265,258 @@ export function createTelephoneSession(options: {
   referenceTime?: Date;
   maxDurationMs?: number;
   warningLeadMs?: number;
-}): { start(): Promise<SessionOutcome> } {
-  let socket: RealtimeSocket | undefined;
+}): Promise<SessionOutcome> {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    let modelVerified: string | undefined;
+    let modelReported: string | undefined;
+    let reasoningVerified: string | undefined;
+    let toolRoundTrips = 0;
+    let finished = false;
+    let warningSent = false;
+    let socket: RealtimeSocket | undefined;
+    let timeout: NodeJS.Timeout | undefined;
+    let warningTimeout: NodeJS.Timeout | undefined;
+    const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
+    const warningLeadMs = options.warningLeadMs ?? DEFAULT_WARNING_LEAD_MS;
+    let bookingCall: BookingCall | undefined;
+    const limitLabel = callLimitLabel(maxDurationMs);
 
-  return {
-    start(): Promise<SessionOutcome> {
-      return new Promise((resolve, reject) => {
-        const startedAt = Date.now();
-        let modelVerified: string | undefined;
-        let modelReported: string | undefined;
-        let reasoningVerified: string | undefined;
-        let toolRoundTrips = 0;
-        let finished = false;
-        let warningSent = false;
-        let cutoffReached = false;
-        let timeout: NodeJS.Timeout | undefined;
-        let warningTimeout: NodeJS.Timeout | undefined;
-        const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
-        const warningLeadMs = options.warningLeadMs ?? DEFAULT_WARNING_LEAD_MS;
-        let bookingCall: BookingCall | undefined;
+    const finish = (
+      status: SessionOutcome["status"],
+      reason?: string | (() => string),
+      durationOverrideMs?: number,
+    ) => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      const durationMs = durationOverrideMs ?? Date.now() - startedAt;
+      let error = typeof reason === "function" ? reason() : reason;
+      if (error === DURATION_LIMIT_REACHED) {
         try {
-          bookingCall = options.booking?.openCall({
-            callId: options.callId,
-            referenceTime: options.referenceTime,
-          });
-        } catch (error) {
-          void requestBestEffortHangup(options.callId, options.hangupCall);
-          reject(error);
-          return;
-        }
-
-        const finish = (status: "completed" | "failed", error?: string) => {
-          if (finished) {
-            return;
-          }
-          finished = true;
-          bookingCall?.close();
-          if (timeout) {
-            clearTimeout(timeout);
-          }
-          if (warningTimeout) {
-            clearTimeout(warningTimeout);
-          }
-          void requestBestEffortHangup(options.callId, options.hangupCall);
-          try {
-            socket?.close();
-          } catch {
-            // The provider socket may already be closed.
-          }
-          resolve({
-            callId: options.callId,
-            status,
-            modelVerified,
-            modelReported,
-            reasoningVerified,
-            toolRoundTrips,
-            durationMs: Date.now() - startedAt,
-            durationWarningSent: warningSent,
-            error,
-          });
-        };
-
-        const limitLabel = callLimitLabel(maxDurationMs);
-
-        warningTimeout = setTimeout(() => {
-          try {
-            if (finished) {
-              return;
-            }
-            warningSent = true;
-            socket?.send(
-              durationNoticePayload(
-                `The ${limitLabel} scheduling-call limit approaches. Briefly warn the caller, wrap up the current point, and do not start a new booking confirmation.`,
-              ),
-            );
-            socket?.send(JSON.stringify({ type: "response.create" }));
-          } catch (error) {
-            finish("failed", websocketFailure(error));
-          }
-        }, Math.max(0, maxDurationMs - warningLeadMs));
-
-        timeout = setTimeout(() => {
-          try {
-            if (finished) {
-              return;
-            }
-            cutoffReached = true;
-            socket?.send(
-              durationNoticePayload(
-                `The ${limitLabel} scheduling-call limit is reached. Do not accept a new booking confirmation; politely close the scheduling call.`,
-              ),
-            );
-            finish("completed", "duration_limit_reached");
-          } catch (error) {
-            finish("failed", websocketFailure(error));
-          }
-        }, maxDurationMs);
-
-        try {
-          socket = options.connectWebSocket(sipRealtimeUrl(options.callId), {
-            Authorization: `Bearer ${options.apiKey}`,
-          });
-        } catch (error) {
-          finish(
-            "failed",
-            `Failed to connect websocket: ${error instanceof Error ? error.message : String(error)}`,
+          socket?.send(
+            durationNoticePayload(
+              `The ${limitLabel} scheduling-call limit is reached. Do not accept a new booking confirmation; politely close the scheduling call.`,
+            ),
           );
+        } catch (sendError) {
+          status = "failed";
+          error = websocketFailure(sendError);
+        }
+      }
+      clearTimeout(timeout);
+      clearTimeout(warningTimeout);
+      try {
+        bookingCall?.close();
+      } catch {
+        if (status === "completed") {
+          status = "failed";
+          error = COORDINATOR_ERROR_MESSAGE;
+        }
+      }
+      void requestBestEffortHangup(options.callId, options.hangupCall);
+      try {
+        socket?.close();
+      } catch {
+        // The provider socket may already be closed.
+      }
+      resolve({
+        callId: options.callId,
+        status,
+        modelVerified,
+        modelReported,
+        reasoningVerified,
+        toolRoundTrips,
+        durationMs,
+        durationWarningSent: warningSent,
+        error,
+      });
+    };
+
+    const failWebSocket = (error: unknown, prefix?: string) => {
+      finish("failed", () => websocketFailure(error, prefix));
+    };
+
+    const sendWhileActive = (message: string) => {
+      if (!finished) {
+        socket?.send(message);
+      }
+    };
+
+    const handleTool = async (event: Record<string, unknown>) => {
+      const { name, call_id: toolCallId } = event;
+      if (typeof name !== "string" || typeof toolCallId !== "string") {
+        return;
+      }
+      try {
+        const args = parseToolArgs(event.arguments);
+        let result: unknown;
+        if (name === "check_availability") {
+          result = await options.availabilityTool.execute(
+            { date: asOptionalString(args.date), timezone: asOptionalString(args.timezone) },
+            { referenceTime: options.referenceTime },
+          );
+        } else {
+          const isBookingTool = options.booking?.definitions().some((tool) => tool.name === name);
+          if (!isBookingTool || !bookingCall || finished) {
+            return;
+          }
+          result = await bookingCall.execute(name, args);
+        }
+        if (finished) {
           return;
         }
+        const messages = functionOutputMessages(toolCallId, result);
+        if (finished) {
+          return;
+        }
+        toolRoundTrips += 1;
+        for (const message of messages) {
+          sendWhileActive(message);
+        }
+      } catch {
+        finish("failed", "Scheduling tool failed");
+      }
+    };
 
-        const handleMessage = (raw: unknown) => {
-          const text = eventText(raw);
-          if (!text) {
+    const handleMessage = (raw: unknown) => {
+      if (finished) {
+        return;
+      }
+      const text = eventText(raw);
+      if (!text) {
+        return;
+      }
+      let event: { type?: string; [key: string]: unknown };
+      try {
+        event = JSON.parse(text) as { type?: string };
+      } catch {
+        return;
+      }
+      if (finished || !event || typeof event.type !== "string") {
+        return;
+      }
+
+      if (event.type.startsWith("response.output_audio_transcript")) {
+        bookingCall?.observe(event);
+        return;
+      }
+
+      switch (event.type) {
+        case "session.created":
+        case "session.updated": {
+          const session = event.session as
+            | { model?: unknown; reasoning?: { effort?: unknown } }
+            | undefined;
+          const reported = session?.model;
+          if (reported !== undefined) {
+            if (typeof reported === "string") {
+              modelReported = reported;
+            }
+            const resolved = resolveVoiceModel(reported);
+            if (!resolved) {
+              finish("failed", `Expected model ${REQUIRED_MODEL}, but provider reported a different model`);
+              return;
+            }
+            modelVerified = resolved;
+          }
+          if (event.type === "session.created") {
+            sendWhileActive(
+              sessionUpdatePayload(
+                options.availabilityTool,
+                options.booking,
+                maxDurationMs,
+                options.referenceTime ?? new Date(),
+              ),
+            );
+            break;
+          }
+          if (session?.reasoning?.effort === REQUIRED_REASONING_EFFORT) {
+            reasoningVerified = REQUIRED_REASONING_EFFORT;
+          }
+          if (!modelVerified) {
+            finish(
+              "failed",
+              `Expected model ${REQUIRED_MODEL}, but provider did not report a model on session.created or session.updated`,
+            );
             return;
           }
-          let event: { type?: string; [key: string]: unknown };
-          try {
-            event = JSON.parse(text) as { type?: string };
-          } catch {
-            return;
-          }
-          if (!event || typeof event.type !== "string") {
-            return;
-          }
+          sendWhileActive(JSON.stringify({ type: "response.create" }));
+          break;
+        }
+        case "response.done": {
+          bookingCall?.observe(event);
+          break;
+        }
+        case "response.function_call_arguments.done": {
+          void handleTool(event);
+          break;
+        }
+        case "error": {
+          finish("failed", "Provider error");
+          break;
+        }
+      }
+    };
 
-          if (event.type.startsWith("response.output_audio_transcript")) {
-            bookingCall?.observe(event);
-            return;
-          }
-
-          switch (event.type) {
-            case "session.created":
-            case "session.updated": {
-              const session = event.session as
-                | { model?: unknown; reasoning?: { effort?: unknown } }
-                | undefined;
-              const reported = session?.model;
-              if (reported !== undefined) {
-                if (typeof reported === "string") {
-                  modelReported = reported;
-                }
-                const resolved = resolveVoiceModel(reported);
-                if (!resolved) {
-                  finish("failed", `Expected model ${REQUIRED_MODEL}, but provider reported a different model`);
-                  return;
-                }
-                modelVerified = resolved;
-              }
-              if (event.type === "session.created") {
-                socket?.send(
-                  sessionUpdatePayload(
-                    options.availabilityTool,
-                    options.booking,
-                    maxDurationMs,
-                    options.referenceTime ?? new Date(),
-                  ),
-                );
-                break;
-              }
-              if (session?.reasoning?.effort === REQUIRED_REASONING_EFFORT) {
-                reasoningVerified = REQUIRED_REASONING_EFFORT;
-              }
-              if (!modelVerified) {
-                finish(
-                  "failed",
-                  `Expected model ${REQUIRED_MODEL}, but provider did not report a model on session.created or session.updated`,
-                );
-                return;
-              }
-              socket?.send(JSON.stringify({ type: "response.create" }));
-              break;
-            }
-            case "response.done": {
-              bookingCall?.observe(event);
-              break;
-            }
-            case "response.function_call_arguments.done": {
-              const toolCallId = event.call_id;
-              void toolOutputMessages(
-                {
-                  name: event.name,
-                  call_id: toolCallId,
-                  arguments: event.arguments,
-                },
-                {
-                  availabilityTool: options.availabilityTool,
-                  booking: options.booking,
-                  bookingCall,
-                  referenceTime: options.referenceTime,
-                  isCutoffReached: () => cutoffReached,
-                  callLimitLabel: limitLabel,
-                },
-              )
-                .then((messages) => {
-                  if (!messages) {
-                    return;
-                  }
-                  toolRoundTrips += 1;
-                  for (const message of messages) {
-                    socket?.send(message);
-                  }
-                })
-                .catch(() => {
-                  finish("failed", "Scheduling tool failed");
-                });
-              break;
-            }
-            case "error": {
-              finish("failed", "Provider error");
-              break;
-            }
-          }
-        };
-
-        socket.on("message", (raw) => {
-          try {
-            handleMessage(raw);
-          } catch (error) {
-            finish("failed", websocketFailure(error));
-          }
-        });
-        socket.on("close", () => {
-          finish("completed");
-        });
-        socket.on("error", (error) => {
-          finish("failed", websocketFailure(error));
-        });
+    try {
+      bookingCall = options.booking?.openCall({
+        callId: options.callId,
+        referenceTime: options.referenceTime,
       });
-    },
-  };
+    } catch {
+      finish("failed", COORDINATOR_ERROR_MESSAGE, 0);
+      return;
+    }
+
+    try {
+      socket = options.connectWebSocket(sipRealtimeUrl(options.callId), {
+        Authorization: `Bearer ${options.apiKey}`,
+      });
+    } catch (error) {
+      failWebSocket(error, "Failed to connect websocket");
+      return;
+    }
+
+    try {
+      warningTimeout = setTimeout(() => {
+        if (finished) {
+          return;
+        }
+        try {
+          warningSent = true;
+          sendWhileActive(
+            durationNoticePayload(
+              `The ${limitLabel} scheduling-call limit approaches. Briefly warn the caller, wrap up the current point, and do not start a new booking confirmation.`,
+            ),
+          );
+          sendWhileActive(JSON.stringify({ type: "response.create" }));
+        } catch (error) {
+          failWebSocket(error);
+        }
+      }, Math.max(0, maxDurationMs - warningLeadMs));
+      timeout = setTimeout(() => finish("completed", DURATION_LIMIT_REACHED), maxDurationMs);
+
+      socket.on("error", (error) => failWebSocket(error));
+      if (finished) {
+        return;
+      }
+      socket.on("close", () => {
+        finish("completed");
+      });
+      if (finished) {
+        return;
+      }
+      socket.on("message", (raw) => {
+        try {
+          handleMessage(raw);
+        } catch (error) {
+          failWebSocket(error);
+        }
+      });
+    } catch (error) {
+      failWebSocket(error);
+    }
+  });
 }
