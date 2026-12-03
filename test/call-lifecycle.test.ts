@@ -288,11 +288,14 @@ describe("scheduling call lifecycle", () => {
   it("settles and records a cleanup failure once and admits a later Scheduling call", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const hangups: string[] = [];
+    const evidence = createCallEvidence();
+    const recordEvidence = vi.spyOn(evidence, "record");
     const closeBooking = vi.fn()
       .mockImplementationOnce(() => { throw new Error("private Appointment cleanup failure"); });
     const manager = createManager({
       sockets,
       hangups,
+      evidence,
       booking: {
         definitions: () => [],
         openCall: () => ({
@@ -328,7 +331,7 @@ describe("scheduling call lifecycle", () => {
     expect(later.statusCode).toBe(200);
     sockets[1]!.close();
     await recordedEvidence(() => manager.listEvidence(), laterCallId);
-    expect(manager.listEvidence().filter((entry) => entry.callId === callId)).toHaveLength(1);
+    expect(recordEvidence.mock.calls.map(([outcome]) => outcome.callId)).toEqual([callId, laterCallId]);
   });
 
   it.each(["append", "projection"])("releases a call and settles usage once before evidence %s fails, without retrying finalization", async (failure) => {

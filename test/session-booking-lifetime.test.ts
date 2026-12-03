@@ -14,7 +14,7 @@ import { completeReadback } from "./helpers.js";
 afterEach(() => vi.useRealTimers());
 
 describe("Scheduling call closes its Appointment booking interface", () => {
-  it("resolves a bounded Appointment startup failure when the provider hangup also rejects", async () => {
+  it("resolves a Telephone session startup failure when opening Appointment booking throws and hangup rejects", async () => {
     const setupError = new Error("Appointment setup failed");
     const hangups: string[] = [];
     const callId = "call-startup-failure";
@@ -109,11 +109,11 @@ class CutoffNoticeFailingSocket extends FakeRealtimeSocket {
   }
 }
 
-function receiveAvailabilityCall(socket: FakeRealtimeSocket, callId: string): void {
+function receiveAvailabilityCall(socket: FakeRealtimeSocket, toolCallId: string): void {
   socket.receive({
     type: "response.function_call_arguments.done",
     name: "check_availability",
-    call_id: callId,
+    call_id: toolCallId,
     arguments: "{}",
   });
 }
@@ -151,6 +151,59 @@ describe("Telephone session finishes a caught callback failure", () => {
     expect(closeBooking).toHaveBeenCalledTimes(1);
     expect(hangupCall).toHaveBeenCalledExactlyOnceWith("call-listener-failure");
     expect(closeSocket).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { phase: "connect", error: "Failed to connect websocket", socketCloses: 0 },
+    { phase: "listener registration", error: "WebSocket error", socketCloses: 1 },
+    { phase: "cutoff notice", error: "WebSocket error", socketCloses: 1 },
+  ])("cleans up when $phase throws a value that cannot be formatted", async ({ phase, error, socketCloses }) => {
+    vi.useFakeTimers();
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const closeSocket = vi.spyOn(socket, "close");
+    const closeBooking = vi.fn();
+    const hangupCall = vi.fn(async () => {});
+    const socketFailure = Object.assign(Object.create(null), { code: "SOCKET_FAILURE" });
+
+    if (phase === "listener registration") {
+      vi.spyOn(socket, "on").mockImplementationOnce(() => { throw socketFailure; });
+    }
+    if (phase === "cutoff notice") {
+      const send = socket.send.bind(socket);
+      vi.spyOn(socket, "send").mockImplementation((data) => {
+        if (noticeText(data)?.includes("limit is reached")) {
+          throw socketFailure;
+        }
+        send(data);
+      });
+    }
+    const finished = runTelephoneSession({
+      callId: "call-opaque-socket-error",
+      apiKey: "test-key",
+      availabilityTool: createSyntheticAvailabilityTool(),
+      booking: {
+        definitions: () => [],
+        openCall: () => ({ execute() {}, observe() {}, close: closeBooking }),
+      },
+      connectWebSocket: () => {
+        if (phase === "connect") {
+          throw socketFailure;
+        }
+        return socket;
+      },
+      hangupCall,
+      maxDurationMs: 1_000,
+      warningLeadMs: 100,
+    });
+
+    if (phase === "cutoff notice") {
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(await finished).toMatchObject({ status: "failed", error });
+    expect(closeBooking).toHaveBeenCalledTimes(1);
+    expect(hangupCall).toHaveBeenCalledExactlyOnceWith("call-opaque-socket-error");
+    expect(closeSocket).toHaveBeenCalledTimes(socketCloses);
     expect(vi.getTimerCount()).toBe(0);
   });
 

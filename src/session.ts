@@ -71,7 +71,7 @@ const DEFAULT_MAX_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_WARNING_LEAD_MS = 60 * 1000;
 
 const DURATION_LIMIT_REACHED = "duration_limit_reached";
-const COORDINATOR_ERROR = "Coordinator unhandled error";
+export const COORDINATOR_ERROR_MESSAGE = "Coordinator unhandled error";
 
 function callLimitLabel(maxDurationMs: number): string {
   return `${Math.max(1, Math.round(maxDurationMs / 60_000))}-minute`;
@@ -153,8 +153,12 @@ export function sipRealtimeUrl(callId: string): string {
   return url.toString();
 }
 
-function websocketFailure(error: unknown): string {
-  return `WebSocket error: ${error instanceof Error ? error.message : String(error)}`;
+function websocketFailure(error: unknown, prefix = "WebSocket error"): string {
+  try {
+    return `${prefix}: ${error instanceof Error ? error.message : String(error)}`;
+  } catch {
+    return prefix;
+  }
 }
 
 function sessionUpdatePayload(
@@ -280,13 +284,15 @@ export function runTelephoneSession(options: {
 
     const finish = (
       status: SessionOutcome["status"],
-      error?: string,
-      durationMs = Date.now() - startedAt,
+      reason?: string | (() => string),
+      durationOverrideMs?: number,
     ) => {
       if (finished) {
         return;
       }
       finished = true;
+      const durationMs = durationOverrideMs ?? Date.now() - startedAt;
+      let error = typeof reason === "function" ? reason() : reason;
       if (error === DURATION_LIMIT_REACHED) {
         try {
           socket?.send(
@@ -306,7 +312,7 @@ export function runTelephoneSession(options: {
       } catch {
         if (status === "completed") {
           status = "failed";
-          error = COORDINATOR_ERROR;
+          error = COORDINATOR_ERROR_MESSAGE;
         }
       }
       void requestBestEffortHangup(options.callId, options.hangupCall);
@@ -328,6 +334,10 @@ export function runTelephoneSession(options: {
       });
     };
 
+    const failWebSocket = (error: unknown, prefix?: string) => {
+      finish("failed", () => websocketFailure(error, prefix));
+    };
+
     const sendWhileActive = (message: string) => {
       if (!finished) {
         socket?.send(message);
@@ -335,8 +345,8 @@ export function runTelephoneSession(options: {
     };
 
     const handleTool = async (event: Record<string, unknown>) => {
-      const { name, call_id: callId } = event;
-      if (typeof name !== "string" || typeof callId !== "string") {
+      const { name, call_id: toolCallId } = event;
+      if (typeof name !== "string" || typeof toolCallId !== "string") {
         return;
       }
       try {
@@ -357,7 +367,7 @@ export function runTelephoneSession(options: {
         if (finished) {
           return;
         }
-        const messages = functionOutputMessages(callId, result);
+        const messages = functionOutputMessages(toolCallId, result);
         if (finished) {
           return;
         }
@@ -456,7 +466,7 @@ export function runTelephoneSession(options: {
         referenceTime: options.referenceTime,
       });
     } catch {
-      finish("failed", COORDINATOR_ERROR, 0);
+      finish("failed", COORDINATOR_ERROR_MESSAGE, 0);
       return;
     }
 
@@ -465,10 +475,7 @@ export function runTelephoneSession(options: {
         Authorization: `Bearer ${options.apiKey}`,
       });
     } catch (error) {
-      finish(
-        "failed",
-        `Failed to connect websocket: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      failWebSocket(error, "Failed to connect websocket");
       return;
     }
 
@@ -486,14 +493,12 @@ export function runTelephoneSession(options: {
           );
           sendWhileActive(JSON.stringify({ type: "response.create" }));
         } catch (error) {
-          finish("failed", websocketFailure(error));
+          failWebSocket(error);
         }
       }, Math.max(0, maxDurationMs - warningLeadMs));
       timeout = setTimeout(() => finish("completed", DURATION_LIMIT_REACHED), maxDurationMs);
 
-      socket.on("error", (error) => {
-        finish("failed", websocketFailure(error));
-      });
+      socket.on("error", (error) => failWebSocket(error));
       if (finished) {
         return;
       }
@@ -507,11 +512,11 @@ export function runTelephoneSession(options: {
         try {
           handleMessage(raw);
         } catch (error) {
-          finish("failed", websocketFailure(error));
+          failWebSocket(error);
         }
       });
     } catch (error) {
-      finish("failed", websocketFailure(error));
+      failWebSocket(error);
     }
   });
 }

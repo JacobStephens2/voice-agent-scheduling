@@ -248,7 +248,7 @@ describe("scheduling call bounds and monthly provider usage", () => {
     expect(manager.activeCallCount()).toBe(0);
   });
 
-  it("allows an accepted booking to resolve independently of the cutoff without replying", async () => {
+  it("allows an accepted Booking confirmation to resolve after cutoff without replying", async () => {
     vi.useFakeTimers();
     const sockets: FakeRealtimeSocket[] = [];
     let resolveConfirm!: (value: unknown) => void;

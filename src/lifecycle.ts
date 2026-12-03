@@ -26,6 +26,7 @@ import {
 } from "./recovery.js";
 import { createAppointmentLedger, type AppointmentLedger } from "./calendar/appointment-ledger.js";
 import {
+  COORDINATOR_ERROR_MESSAGE,
   requestBestEffortHangup,
   runTelephoneSession,
   type AvailabilityTool,
@@ -247,7 +248,7 @@ export function createCallLifecycleManager(
         toolRoundTrips: 0,
         durationMs: 0,
         durationWarningSent: false,
-        error: "Coordinator unhandled error",
+        error: COORDINATOR_ERROR_MESSAGE,
       };
     }
 
