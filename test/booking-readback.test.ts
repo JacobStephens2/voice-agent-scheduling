@@ -151,6 +151,66 @@ describe("Booking confirmation Readback", () => {
     expect(readback.observe(done("one"), PROPOSAL)).toBe(false);
   });
 
+  it("covers no Readback field once output-audio transcript text would pass 2000 characters", () => {
+    const readback = createReadbackVerifier();
+    const withinLimit = `${TEXT}${"x".repeat(2000 - TEXT.length)}`;
+    expect(withinLimit).toHaveLength(2000);
+    readback.observe(delta("exact", withinLimit), PROPOSAL);
+    expect(readback.observe(done("exact"), PROPOSAL)).toBe(true);
+
+    const overLimit = createReadbackVerifier();
+    overLimit.observe(delta("over", `${withinLimit}!`), PROPOSAL);
+    expect(overLimit.observe(done("over"), PROPOSAL)).toBe(false);
+
+    const doneOver = createReadbackVerifier();
+    const huge = `${TEXT}${"m".repeat(4000)}`;
+    doneOver.observe({
+      type: "response.output_audio_transcript.done",
+      response_id: "done-over",
+      delta: huge,
+      transcript: huge,
+    }, PROPOSAL);
+    expect(doneOver.observe(done("done-over"), PROPOSAL)).toBe(false);
+
+    const accumulated = createReadbackVerifier();
+    accumulated.observe(delta("grown", withinLimit), PROPOSAL);
+    accumulated.observe(delta("grown", "!"), PROPOSAL);
+    accumulated.observe(delta("grown", TEXT), PROPOSAL);
+    expect(accumulated.observe(done("grown"), PROPOSAL)).toBe(false);
+    accumulated.observe(delta("other", TEXT), PROPOSAL);
+    expect(accumulated.observe(done("other"), PROPOSAL)).toBe(true);
+  });
+
+  it("keeps an equal done transcript of a long Readback without retaining the extra copy", () => {
+    const readback = createReadbackVerifier();
+    const transcript = `${TEXT}${"x".repeat(1500 - TEXT.length)}`;
+    expect(transcript).toHaveLength(1500);
+    readback.observe(delta("long", transcript), PROPOSAL);
+    readback.observe({
+      type: "response.output_audio_transcript.done",
+      response_id: "long",
+      transcript,
+    }, PROPOSAL);
+    expect(readback.observe(done("long"), PROPOSAL)).toBe(true);
+  });
+
+  it("covers no Readback field when completed response transcript text would pass 2000 characters", () => {
+    const readback = createReadbackVerifier();
+    const withinLimit = `${TEXT}${"x".repeat(2000 - TEXT.length)}`;
+    expect(readback.observe(payload(withinLimit, "payload-fit"), PROPOSAL)).toBe(true);
+    expect(readback.observe(payload(`${withinLimit}!`, "payload-over"), PROPOSAL)).toBe(false);
+    readback.observe(delta("stream-over", "y".repeat(2001)), PROPOSAL);
+    expect(readback.observe(payload(TEXT, "stream-over"), PROPOSAL)).toBe(false);
+    expect(readback.observe({
+      type: "response.done",
+      response: {
+        id: "parts-over",
+        status: "completed",
+        output: [{ content: [{ transcript: TEXT }, { transcript: "z".repeat(2000) }] }],
+      },
+    }, PROPOSAL)).toBe(false);
+  });
+
   it("allows a repeated supplementary code point to finish a returned field", () => {
     const readback = createReadbackVerifier();
     const proposal = { ...PROPOSAL, callerName: "Ada😀" };

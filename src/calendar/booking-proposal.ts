@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { extractE164, isE164 } from "../phone.js";
-import { createBookingReadback, type ReadbackHandle } from "./booking-readback.js";
+import {
+  createBookingReadback,
+  READBACK_TRANSCRIPT_LIMIT,
+  type ReadbackHandle,
+} from "./booking-readback.js";
 import { prepareBookingDay, SCHEDULING_TIMEZONE } from "./policy.js";
 import { prepareSpokenReadback, type ReadbackField } from "./spoken-readback.js";
 
@@ -67,7 +71,14 @@ export function createAppointmentProposals(options: {
       if ("status" in validated) {
         return validated;
       }
-      const { sentence, fields } = prepareSpokenReadback(validated, referenceTime);
+      if (callerSpeechExceedsReadback(validated)) {
+        return readbackTooLong();
+      }
+      const prepared = prepareSpokenReadback(validated, referenceTime);
+      if (prepared.sentence.length > READBACK_TRANSCRIPT_LIMIT) {
+        return readbackTooLong();
+      }
+      const { sentence, fields } = prepared;
       current = { proposal: validated, fields, missingFields: fields.map(({ field }) => field) };
       const { proposalId, callId: _callId, ...proposalFields } = validated;
       return {
@@ -137,12 +148,28 @@ export function createAppointmentProposals(options: {
   };
 }
 
+/** Reject before building field patterns when the name or purpose cannot fit. */
+function callerSpeechExceedsReadback(proposal: AppointmentProposal): boolean {
+  const purposeLength = proposal.purpose?.length ?? 0;
+  return (
+    proposal.callerName.length > READBACK_TRANSCRIPT_LIMIT ||
+    purposeLength > READBACK_TRANSCRIPT_LIMIT ||
+    proposal.callerName.length + purposeLength > READBACK_TRANSCRIPT_LIMIT
+  );
+}
+
 function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
 }
 
 function invalid(message: string): Extract<ProposeResult, { status: "invalid" }> {
   return { status: "invalid", message };
+}
+
+function readbackTooLong(): Extract<ProposeResult, { status: "invalid" }> {
+  return invalid(
+    `That name or purpose would make the readback longer than ${READBACK_TRANSCRIPT_LIMIT} characters. Ask for a shorter name or purpose.`,
+  );
 }
 
 function validateProposal(

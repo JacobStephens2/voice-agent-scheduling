@@ -237,6 +237,54 @@ describe("Appointment proposal eligibility", () => {
     handle.close();
   });
 
+  it("rejects a caller name or purpose that would make the spoken Readback longer than 2000 characters", () => {
+    const spoken =
+      "Ada Lovelace, callback number 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time";
+    const rest = spoken.slice("Ada Lovelace".length);
+    const purposeLead = `${spoken}. Purpose: `;
+    const proposals = owner();
+    const proposed = propose(proposals);
+    speak(proposals, proposed);
+    const captured = eligible(proposals, proposed.proposalId);
+
+    const longName = `${"A".repeat(2000 - rest.length + 1)}`;
+    const longPurpose = "P".repeat(2000 - purposeLead.length + 1);
+    for (const extra of [
+      { callerName: longName },
+      { purpose: longPurpose },
+      { callerName: "A".repeat(2001) },
+      { purpose: "P".repeat(2001) },
+    ]) {
+      expect(proposals.propose({ ...ARGS, ...extra })).toEqual({
+        status: "invalid",
+        message: expect.stringContaining("longer than 2000 characters"),
+      });
+      expect(eligible(proposals, proposed.proposalId)).toEqual(captured);
+    }
+
+    const fittingName = "A".repeat(2000 - rest.length);
+    const fitting = proposals.propose({ ...ARGS, callerName: fittingName });
+    expect(fitting).toMatchObject({
+      status: "proposed",
+      readback: `${fittingName}${rest}`,
+    });
+    if (fitting.status !== "proposed") {
+      throw new Error(fitting.message);
+    }
+    expect(fitting.readback).toHaveLength(2000);
+
+    const fittingPurpose = "P".repeat(2000 - purposeLead.length);
+    const withPurpose = proposals.propose({ ...ARGS, purpose: fittingPurpose });
+    expect(withPurpose).toMatchObject({
+      status: "proposed",
+      readback: `${purposeLead}${fittingPurpose}`,
+    });
+    if (withPurpose.status !== "proposed") {
+      throw new Error(withPurpose.message);
+    }
+    expect(withPurpose.readback).toHaveLength(2000);
+  });
+
   it("returns defensive snapshots of proposal fields at both eligibility gates", () => {
     const proposals = owner();
     const proposed = propose(proposals);

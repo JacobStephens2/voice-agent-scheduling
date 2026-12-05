@@ -1,5 +1,8 @@
 import type { prepareSpokenReadback, ReadbackField } from "./spoken-readback.js";
 
+/** UTF-16 length of one response's retained Readback transcript. */
+export const READBACK_TRANSCRIPT_LIMIT = 2000;
+
 type SpokenFields = ReturnType<typeof prepareSpokenReadback>["fields"];
 
 /** Call-scoped observation; closing releases speech without revoking confirmation. */
@@ -16,7 +19,7 @@ export function createBookingReadback(): {
   ): readonly ReadbackField[] | undefined;
   close(): void;
 } {
-  const transcripts = new Map<string, TranscriptAssembly>();
+  const transcripts = new Map<string, HeldTranscript>();
   let closed = false;
   return {
     observe(event, fields) {
@@ -38,18 +41,25 @@ export function createBookingReadback(): {
           ? (event.response as { status?: unknown; id?: unknown })
           : undefined;
       const responseId = stringField(response?.id);
-      const streamed = responseId
-        ? (transcripts.get(responseId) ?? transcriptPiece(""))
-        : transcriptPiece("");
+      const streamed = responseId ? transcripts.get(responseId) : undefined;
       if (responseId) {
         transcripts.delete(responseId);
       }
       if (response?.status !== "completed" || !fields) {
         return;
       }
+      if (streamed?.overLimit) {
+        return uncovered(fields);
+      }
       const payload = completedPayloadTranscript(response);
+      if (payload.overLimit) {
+        return uncovered(fields);
+      }
       // Stream and payload are separate witnesses, never a concatenated utterance.
-      return missingReadbackFields(fields, [streamed, payload]);
+      return missingReadbackFields(fields, [
+        streamed?.assembly ?? transcriptPiece(""),
+        payload.assembly,
+      ]);
     },
     close() {
       closed = true;
@@ -90,7 +100,7 @@ interface TranscriptAssembly {
 function mergeTranscript(
   current: TranscriptAssembly,
   addition: TranscriptAssembly,
-  options?: { readonly doneTranscript?: boolean },
+  options?: { readonly doneTranscript?: boolean; readonly skipSmallEdit?: boolean },
 ): TranscriptAssembly {
   if (!addition.text) {
     return current;
@@ -107,6 +117,7 @@ function mergeTranscript(
   if (
     current.text &&
     options?.doneTranscript === true &&
+    options.skipSmallEdit !== true &&
     isSmallEdit(current.text, addition.text)
   ) {
     const appended = appendTranscript(current, addition, copiesHeldText ? "copy" : "edit");
@@ -248,8 +259,93 @@ function transcriptPiece(text: string): TranscriptAssembly {
   return { text, repeatedJoins: [] };
 }
 
+interface HeldTranscript {
+  readonly assembly: TranscriptAssembly;
+  readonly overLimit: boolean;
+  /** Ceiling-sized small edit already compared for this source. */
+  readonly acceptedCeilingEdit?: string;
+}
+
+function uncovered(fields: SpokenFields): readonly ReadbackField[] {
+  return fields.map(({ field }) => field);
+}
+
+function hold(
+  assembly: TranscriptAssembly,
+  overLimit: boolean,
+  acceptedCeilingEdit?: string,
+): HeldTranscript {
+  return acceptedCeilingEdit !== undefined
+    ? { assembly, overLimit, acceptedCeilingEdit }
+    : { assembly, overLimit };
+}
+
+/** Same contained-suffix gate mergeTranscript applies before measuring an edit. */
+function ceilingReplace(current: TranscriptAssembly, addition: string): boolean {
+  const containedCopy = containedDoneSuffix(current);
+  return Boolean(
+    containedCopy &&
+    addition.includes(containedCopy) &&
+    !addition.includes(current.text),
+  );
+}
+
+/**
+ * Keep one source's transcript at the ceiling. A done transcript that only
+ * restates the retained text is not stored again when the extra copy would
+ * pass the ceiling, so that Readback still counts. A ceiling-sized small edit
+ * is compared once. Any other fragment that would pass the ceiling leaves the
+ * response over the limit and is not retained.
+ */
+function retainTranscriptText(
+  held: HeldTranscript,
+  addition: string,
+  options?: { readonly doneTranscript?: boolean },
+): HeldTranscript {
+  const current = held.assembly;
+  if (!addition) {
+    return hold(current, false, held.acceptedCeilingEdit);
+  }
+  if (
+    addition.length > READBACK_TRANSCRIPT_LIMIT ||
+    current.text.length > READBACK_TRANSCRIPT_LIMIT
+  ) {
+    return hold(current, true);
+  }
+  const ceiling = current.text.length + addition.length > READBACK_TRANSCRIPT_LIMIT;
+  const replace = ceilingReplace(current, addition);
+  if (ceiling && !replace && current.text.includes(addition)) {
+    return hold(current, false, held.acceptedCeilingEdit);
+  }
+  if (
+    options?.doneTranscript === true &&
+    held.acceptedCeilingEdit !== undefined &&
+    addition === held.acceptedCeilingEdit
+  ) {
+    return hold(current, false, held.acceptedCeilingEdit);
+  }
+  const merged = mergeTranscript(current, transcriptPiece(addition), {
+    doneTranscript: options?.doneTranscript,
+    skipSmallEdit: held.acceptedCeilingEdit !== undefined && ceiling,
+  });
+  if (merged.text.length <= READBACK_TRANSCRIPT_LIMIT) {
+    return hold(merged, false, held.acceptedCeilingEdit);
+  }
+  if (current.text.includes(addition)) {
+    return hold(current, false, held.acceptedCeilingEdit);
+  }
+  if (
+    options?.doneTranscript === true &&
+    held.acceptedCeilingEdit === undefined &&
+    isSmallEdit(current.text, addition)
+  ) {
+    return hold(current, false, addition);
+  }
+  return hold(current, true);
+}
+
 function rememberOutputTranscript(
-  transcripts: Map<string, TranscriptAssembly>,
+  transcripts: Map<string, HeldTranscript>,
   event: { readonly [key: string]: unknown },
 ): void {
   const responseId = stringField(event.response_id);
@@ -261,32 +357,34 @@ function rememberOutputTranscript(
   if (!delta && !doneTranscript) {
     return;
   }
-  let held = transcripts.get(responseId) ?? transcriptPiece("");
-  if (delta) {
-    held = mergeTranscript(held, transcriptPiece(delta));
+  const existing = transcripts.get(responseId);
+  if (existing?.overLimit) {
+    return;
   }
-  if (doneTranscript) {
-    held = mergeTranscript(held, transcriptPiece(doneTranscript), {
+  let held = retainTranscriptText(existing ?? { assembly: transcriptPiece(""), overLimit: false }, delta);
+  if (!held.overLimit) {
+    held = retainTranscriptText(held, doneTranscript, {
       doneTranscript: event.type === "response.output_audio_transcript.done",
     });
   }
-  if (!held.text) {
+  if (!held.assembly.text && !held.overLimit) {
     return;
   }
   transcripts.set(responseId, held);
 }
 
-function completedPayloadTranscript(response: unknown): TranscriptAssembly {
+function completedPayloadTranscript(response: unknown): HeldTranscript {
+  const empty = { assembly: transcriptPiece(""), overLimit: false };
   if (!response || typeof response !== "object") {
-    return transcriptPiece("");
+    return empty;
   }
   const output = (response as { output?: unknown }).output;
   if (!Array.isArray(output)) {
-    return transcriptPiece("");
+    return empty;
   }
-  let text = transcriptPiece("");
+  let held = empty;
   for (const item of output) {
-    if (!item || typeof item !== "object") {
+    if (held.overLimit || !item || typeof item !== "object") {
       continue;
     }
     const content = (item as { content?: unknown }).content;
@@ -294,14 +392,14 @@ function completedPayloadTranscript(response: unknown): TranscriptAssembly {
       continue;
     }
     for (const part of content) {
-      if (!part || typeof part !== "object") {
+      if (held.overLimit || !part || typeof part !== "object") {
         continue;
       }
       const partTranscript = stringField((part as { transcript?: unknown }).transcript);
-      text = mergeTranscript(text, transcriptPiece(partTranscript));
+      held = retainTranscriptText(held, partTranscript);
     }
   }
-  return text;
+  return held;
 }
 
 /**
