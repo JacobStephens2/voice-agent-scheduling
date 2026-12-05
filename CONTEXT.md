@@ -15,6 +15,9 @@ _Avoid_: Server agent, administrative agent
 **Scheduling call**:
 The inbound phone conversation in which a caller discusses availability and arranges an appointment with the scheduling agent.
 
+**Telephone session**:
+The realtime control connection for a Scheduling call. It exchanges provider events and scheduling tool messages, owns the duration warning and cutoff, and produces one terminal outcome. Accepted Appointment booking work can continue after it ends.
+
 **Scheduling call admission**:
 The process that validates an incoming Scheduling call delivery, provisionally holds a concurrency slot during readiness, operator pause, and budget checks, and holds that slot for an admitted Scheduling call until it ends.
 

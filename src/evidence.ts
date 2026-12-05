@@ -2,7 +2,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { appendJsonl, loadJsonl, rewriteJsonl } from "./jsonl.js";
 import { DIRECT_SIP_MICRO_USD_PER_MINUTE, estimateCallCostMicroUsd } from "./budget.js";
-import type { SessionOutcome } from "./session.js";
+import { COORDINATOR_ERROR_MESSAGE, type SessionOutcome } from "./session.js";
 
 export const DIRECT_SIP_ROUTE = "direct_sip";
 export const OPERATIONAL_RECORDS_FILE = "operational-records.jsonl";
@@ -188,7 +188,7 @@ function boundedErrorCategory(error: string | undefined): OperationalErrorCatego
   if (error === "Scheduling tool failed") {
     return "tool_failed";
   }
-  if (error.startsWith("Coordinator unhandled error")) {
+  if (error.startsWith(COORDINATOR_ERROR_MESSAGE)) {
     return "coordinator_error";
   }
   return "provider_error";

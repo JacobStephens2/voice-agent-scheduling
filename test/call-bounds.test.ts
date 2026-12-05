@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DIRECT_SIP_MICRO_USD_PER_MINUTE,
   MONTHLY_TARGET_MICRO_USD_DEFAULT,
@@ -23,6 +23,8 @@ import {
 } from "./helpers.js";
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
+
+afterEach(() => vi.useRealTimers());
 
 function fullCallReservation(): number {
   return fullCallReservationMicroUsd(
@@ -192,7 +194,8 @@ describe("scheduling call bounds and monthly provider usage", () => {
     sockets[sockets.length - 1]!.close();
   });
 
-  it("warns before the cutoff, blocks new booking confirmations, and ends the media session", async () => {
+  it("warns before the cutoff and ignores new booking confirmations after the Telephone session ends", async () => {
+    vi.useFakeTimers();
     const sockets: FakeRealtimeSocket[] = [];
     const hangups: string[] = [];
     const stub = createStubBooking();
@@ -209,27 +212,26 @@ describe("scheduling call bounds and monthly provider usage", () => {
       webhookId: "evt_cutoff_1",
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    const warningNotice = socket.sent.find(
-      (entry): entry is {
-        type: string;
-        item: { type: string; role: string; content: Array<{ text: string }> };
-      } =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "type" in entry &&
-        entry.type === "conversation.item.create" &&
-        "item" in entry &&
-        typeof (entry as { item: unknown }).item === "object" &&
-        (entry as { item: { role?: unknown } }).item.role === "system",
-    );
-    expect(warningNotice).toBeDefined();
-    expect(JSON.stringify(warningNotice).toLowerCase()).toContain("limit");
-    expect(socket.messageOfType("response.create")).toBeDefined();
+    const beforeWarning = socket.sent.length;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(socket.sent.slice(beforeWarning)).toMatchObject([
+      { type: "conversation.item.create", item: { role: "system", content: [
+        { text: expect.stringContaining("scheduling-call limit approaches") },
+      ] } },
+      { type: "response.create" },
+    ]);
 
+    await vi.advanceTimersByTimeAsync(100);
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-cutoff-1");
     expect(evidence.status).toBe("completed");
     expect(evidence.error).toBe("duration_limit_reached");
+    expect(socket.sent.at(-1)).toMatchObject({
+      type: "conversation.item.create",
+      item: { role: "system", content: [
+        { text: expect.stringContaining("scheduling-call limit is reached") },
+      ] },
+    });
+    const terminalMessageCount = socket.sent.length;
 
     socket.receive({
       type: "response.function_call_arguments.done",
@@ -237,21 +239,8 @@ describe("scheduling call bounds and monthly provider usage", () => {
       name: "confirm_appointment",
       arguments: JSON.stringify({ confirmed: true, proposalId: "proposal-1" }),
     });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    const outputs = socket.sent.filter(
-      (entry): entry is { type: string; item: { call_id: string; output: string } } =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "type" in entry &&
-        entry.type === "conversation.item.create" &&
-        "item" in entry &&
-        typeof (entry as { item: unknown }).item === "object" &&
-        (entry as { item: { type?: unknown } }).item.type === "function_call_output",
-    );
-    const late = outputs.find((entry) => entry.item.call_id === "tool-late-confirm");
-    expect(late).toBeDefined();
-    expect(JSON.parse(late!.item.output)).toMatchObject({ status: "duration_cutoff" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.sent).toHaveLength(terminalMessageCount);
     expect(stub.calls).toHaveLength(0);
 
     expect(evidence).toMatchObject({ durationWarningSent: true });
@@ -259,7 +248,8 @@ describe("scheduling call bounds and monthly provider usage", () => {
     expect(manager.activeCallCount()).toBe(0);
   });
 
-  it("completes an already-confirmed booking independently of the cutoff", async () => {
+  it("allows an accepted Booking confirmation to resolve after cutoff without replying", async () => {
+    vi.useFakeTimers();
     const sockets: FakeRealtimeSocket[] = [];
     let resolveConfirm!: (value: unknown) => void;
     const confirmGate = new Promise<unknown>((resolve) => {
@@ -288,28 +278,18 @@ describe("scheduling call bounds and monthly provider usage", () => {
       name: "confirm_appointment",
       arguments: JSON.stringify({ confirmed: true, proposalId: "proposal-1" }),
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(stub.calls).toHaveLength(1);
 
+    await vi.advanceTimersByTimeAsync(120);
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-cutoff-2");
     expect(evidence.error).toBe("duration_limit_reached");
+    const terminalMessageCount = socket.sent.length;
 
     resolveConfirm({ status: "booked", message: "The appointment is booked." });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(stub.calls).toHaveLength(1);
-    const bookedDelivery = socket.sent.find(
-      (entry): entry is { type: string; item: { call_id: string; output: string } } =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "type" in entry &&
-        entry.type === "conversation.item.create" &&
-        "item" in entry &&
-        typeof (entry as { item: unknown }).item === "object" &&
-        (entry as { item: { call_id?: unknown } }).item.call_id === "tool-early-confirm",
-    );
-    expect(bookedDelivery).toBeDefined();
-    expect(JSON.parse(bookedDelivery!.item.output)).toMatchObject({ status: "booked" });
+    expect(socket.sent).toHaveLength(terminalMessageCount);
     expect(manager.activeCallCount()).toBe(0);
   });
 

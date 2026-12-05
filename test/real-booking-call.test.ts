@@ -485,6 +485,7 @@ describe("controlled inbound call with appointment booking", () => {
 
     if (ending === "disconnect") socket.close();
     else await vi.advanceTimersByTimeAsync(1000);
+    const terminalMessageCount = socket.sent.length;
     releaseInsert();
     expect(await executions[1]).toMatchObject({
       status: "booked",
@@ -492,14 +493,19 @@ describe("controlled inbound call with appointment booking", () => {
       eventId: TEST_EVENT_ID,
       eventExists: true,
     });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.sent).toHaveLength(terminalMessageCount);
     expect(google.writes).toHaveLength(1);
 
     // Booking completion has its own lifetime: the confirmed write lands in
     // durable storage even though the telephone connection already ended.
-    expect(createAppointmentLedger({ dataDir }).latestForOperation(TEST_OPERATION_ID)).toMatchObject({
+    const ledger = createAppointmentLedger({ dataDir });
+    const numberHash = ledger.hashCallbackNumber("+15551239876")!;
+    expect(ledger.operationsHoldingAppointment(numberHash, "")).toMatchObject([{
+      operationId: TEST_OPERATION_ID,
       eventId: TEST_EVENT_ID,
       status: "booked",
-    });
+    }]);
 
     const evidence = await recordedEvidence(() => manager.listEvidence(), "call-book-disconnect");
     expect(evidence.status).toBe("completed");
