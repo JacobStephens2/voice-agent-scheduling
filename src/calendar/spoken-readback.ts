@@ -116,9 +116,10 @@ function dayPattern(day: number): string {
   const dayWords = cardinal(day).replace("-", WORD_SPACE);
   const units = `(?:[1-9]|${DIGITS.slice(1).join("|")})${FIELD_END}`;
   const unitOrdinal = `(?:${ORDINALS.slice(1, 10).join("|")})${FIELD_END}`;
-  const nextTime = `\\s*${meridiemPattern("[ap]")}`;
+  // "thirty-one" is the 31st even when AM/PM follows immediately. A comma
+  // still leaves "thirty, one PM" as the 30th at 1:00.
   const compoundDay = day === 20 || day === 30
-    ? `(?!${WORD_SPACE}(?:${unitOrdinal}|${units}(?!${nextTime})))`
+    ? `(?!${WORD_SPACE}(?:${unitOrdinal}|${units}))`
     : "";
   return `(?:${digits}|${ordinal.replace("-", WORD_SPACE)}|${dayWords}${compoundDay})${FIELD_END}`;
 }

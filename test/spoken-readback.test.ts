@@ -99,6 +99,28 @@ describe("spoken Readback", () => {
     });
   });
 
+  it("does not confirm the 30th from a spoken 31st followed by the real times", () => {
+    const { confirm } = startProposal({ date: "2026-12-30" }, new Date("2026-12-24T18:00:00Z"));
+    const spoken = "Jordan Smith, callback number 555-123-4567, Wednesday, December thirty-one PM, two PM to two thirty PM Eastern Time";
+    expect(confirm(spoken)).toMatchObject({ status: "readback_incomplete", missingFields: ["date"] });
+    expect(confirm(spoken.replace("thirty-one", "thirty one"))).toMatchObject({
+      status: "readback_incomplete", missingFields: ["date"],
+    });
+  });
+
+  it("does not confirm the 20th from a spoken 21st followed by the real times", () => {
+    const { confirm } = startProposal({ date: "2027-01-20" }, new Date("2027-01-10T15:00:00Z"));
+    expect(confirm("Jordan Smith, callback number 555-123-4567, Wednesday, January twenty-one PM, two PM to two thirty PM Eastern Time")).toMatchObject({
+      status: "readback_incomplete", missingFields: ["date"],
+    });
+  });
+
+  it("still confirms the 30th when the day is thirty and the time is separate", () => {
+    const { proposal, confirm } = startProposal({ date: "2026-12-30" }, new Date("2026-12-24T18:00:00Z"));
+    expect(confirm(proposal.readback).status).toBe("eligible");
+    expect(confirm(proposal.readback.replace("thirtieth", "thirty")).status).toBe("eligible");
+  });
+
   it.each(["two thirty PM to two PM", "two thirty P.M. to two P.M."])("rejects the reversed range %s", (range) => {
     const reversed = READBACK.replace("two PM to two thirty PM", range);
     expect(startProposal().confirm(reversed)).toMatchObject({
