@@ -37,7 +37,7 @@ export function createAppointmentBookingCall(options: BookingCallOptions & {
       }
       if (name === "confirm_appointment") {
         if (closed) {
-          return { status: "readback_incomplete", message: "This scheduling call has ended." };
+          return { status: "readback_incomplete", missingFields: [], message: "This scheduling call has ended." };
         }
         // Accept synchronously, before joining the process queue. Eligibility
         // still belongs to queued work, and close cannot abandon this request.

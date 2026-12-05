@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { createBookingReadback } from "../src/calendar/booking-readback.js";
+import { createReadbackVerifier } from "./helpers.js";
 
 const PROPOSAL: AppointmentProposal = {
   proposalId: "proposal-1",
@@ -12,7 +12,7 @@ const PROPOSAL: AppointmentProposal = {
   endTime: "10:30",
   timezone: "America/New_York",
 };
-const READBACK_TAIL = ", callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York.";
+const READBACK_TAIL = ", callback +15551239876, Friday, September eleventh 10:00 AM to 10:30 AM Eastern Time.";
 
 describe("Readback field boundaries", () => {
   it.each([
@@ -28,7 +28,7 @@ describe("Readback field boundaries", () => {
     ["unassigned default-ignorable code point", "Ada\u2065m Smith"],
     ["supplementary-plane unassigned default-ignorable code point", "Ada\u{E0002}m Smith"],
   ])("rejects a name continued through %s", (_label, transcriptName) => {
-    const readback = createBookingReadback();
+    const readback = createReadbackVerifier();
     expect(readback.observe({
       type: "response.done",
       response: {

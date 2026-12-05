@@ -1,4 +1,6 @@
-import type { AppointmentProposal } from "./booking-proposal.js";
+import type { prepareSpokenReadback, ReadbackField } from "./spoken-readback.js";
+
+type SpokenFields = ReturnType<typeof prepareSpokenReadback>["fields"];
 
 /** Call-scoped observation; closing releases speech without revoking confirmation. */
 export interface ReadbackHandle {
@@ -10,26 +12,26 @@ export interface ReadbackHandle {
 export function createBookingReadback(): {
   observe(
     event: Readonly<Record<string, unknown>>,
-    currentProposal: AppointmentProposal | undefined,
-  ): boolean;
+    fields: SpokenFields | undefined,
+  ): readonly ReadbackField[] | undefined;
   close(): void;
 } {
   const transcripts = new Map<string, TranscriptAssembly>();
   let closed = false;
   return {
-    observe(event, currentProposal) {
+    observe(event, fields) {
       if (closed) {
-        return false;
+        return;
       }
       if (
         typeof event.type === "string" &&
         event.type.startsWith("response.output_audio_transcript")
       ) {
         rememberOutputTranscript(transcripts, event);
-        return false;
+        return;
       }
       if (event.type !== "response.done") {
-        return false;
+        return;
       }
       const response =
         event.response && typeof event.response === "object"
@@ -42,12 +44,12 @@ export function createBookingReadback(): {
       if (responseId) {
         transcripts.delete(responseId);
       }
-      if (response?.status !== "completed" || !currentProposal) {
-        return false;
+      if (response?.status !== "completed" || !fields) {
+        return;
       }
       const payload = completedPayloadTranscript(response);
       // Stream and payload are separate witnesses, never a concatenated utterance.
-      return transcriptCoversReadback(currentProposal, [streamed, payload]);
+      return missingReadbackFields(fields, [streamed, payload]);
     },
     close() {
       closed = true;
@@ -101,12 +103,13 @@ function mergeTranscript(
   ) {
     return replaceContainedDoneSuffix(current, addition, containedCopy);
   }
+  const copiesHeldText = current.text.includes(addition.text);
   if (
     current.text &&
     options?.doneTranscript === true &&
     isSmallEdit(current.text, addition.text)
   ) {
-    const appended = appendTranscript(current, addition, true);
+    const appended = appendTranscript(current, addition, copiesHeldText ? "copy" : "edit");
     if (addition.text.includes(current.text)) {
       return { ...appended, containmentSuffix: addition.text };
     }
@@ -122,31 +125,31 @@ function mergeTranscript(
       repeatedJoins: [
         ...addition.repeatedJoins,
         ...current.repeatedJoins.map((join) => ({
+          ...join,
           index: join.index + offset,
-          additionLength: join.additionLength,
         })),
       ],
     };
   }
-  return appendTranscript(current, addition, current.text.includes(addition.text));
+  return appendTranscript(current, addition, copiesHeldText ? "copy" : undefined);
 }
 
 function appendTranscript(
   current: TranscriptAssembly,
   addition: TranscriptAssembly,
-  repeated: boolean,
+  kind?: RepeatedFragmentJoin["kind"],
 ): TranscriptAssembly {
   const shift = current.text.length;
   const shifted = addition.repeatedJoins.map((join) => ({
+    ...join,
     index: join.index + shift,
-    additionLength: join.additionLength,
   }));
   return {
     text: current.text + addition.text,
-    repeatedJoins: repeated
+    repeatedJoins: kind
       ? [
           ...current.repeatedJoins,
-          { index: shift, additionLength: addition.text.length },
+          { index: shift, additionLength: addition.text.length, kind },
           ...shifted,
         ]
       : [...current.repeatedJoins, ...shifted],
@@ -189,7 +192,7 @@ function replaceContainedDoneSuffix(
   const appended = appendTranscript(
     { text: current.text.slice(0, prefixLength), repeatedJoins: prefixJoins },
     addition,
-    true,
+    "edit",
   );
   return { ...appended, containmentSuffix: addition.text };
 }
@@ -308,6 +311,7 @@ function completedPayloadTranscript(response: unknown): TranscriptAssembly {
 interface RepeatedFragmentJoin {
   readonly index: number;
   readonly additionLength: number;
+  readonly kind: "copy" | "edit";
 }
 
 interface TranscriptWitness {
@@ -315,42 +319,19 @@ interface TranscriptWitness {
   readonly repeatedJoins: readonly RepeatedFragmentJoin[];
 }
 
-/**
- * The assistant output covers the proposal when one transcript source
- * contains every returned readback field as its own contiguous value.
- * Each source is checked on its own. A field in one source does not
- * supply a field missing from another, and sources are not concatenated.
- * A source already contained in another is not a separate witness, so its
- * cut cannot open a field inside a longer word or number. A repeated
- * fragment can extend a field that already ends at its join. A field that
- * appears only across that join does not count unless the fragment is one
- * code point that finishes the field, and a field opened only at the
- * fragment's leading edge does not count. A field inside a longer word or
- * number does not count. A Unicode format character, variation selector,
- * category M mark, or unassigned default-ignorable code point
- * continues a field, so it does not end one. Purpose is required only when
- * the proposal has one.
- * The transcript itself is not retained.
- */
-function transcriptCoversReadback(
-  proposal: AppointmentProposal,
+/** Report gaps from the most complete single witness. */
+function missingReadbackFields(
+  fields: SpokenFields,
   sources: readonly TranscriptWitness[],
-): boolean {
-  const fields = [
-    proposal.callerName,
-    proposal.callbackNumber,
-    proposal.date,
-    proposal.startTime,
-    proposal.endTime,
-    proposal.timezone,
-  ];
-  if (proposal.purpose) {
-    fields.push(proposal.purpose);
+): readonly ReadbackField[] | undefined {
+  let best: readonly ReadbackField[] | undefined;
+  for (const source of uncontainedSources(sources)) {
+    const missing = fields.filter((field) => !containsField(source, field)).map(({ field }) => field);
+    if (!best || missing.length < best.length) {
+      best = missing;
+    }
   }
-  const witnesses = uncontainedSources(sources);
-  return witnesses.some((source) =>
-    fields.every((field) => containsField(source.text, field, source.repeatedJoins)),
-  );
+  return best;
 }
 
 /**
@@ -374,37 +355,26 @@ function uncontainedSources(sources: readonly TranscriptWitness[]): TranscriptWi
 }
 
 function containsField(
-  transcript: string,
-  field: string,
-  repeatedJoins: readonly RepeatedFragmentJoin[],
+  witness: TranscriptWitness,
+  { pattern, accepts }: SpokenFields[number],
 ): boolean {
-  if (field.length === 0) {
-    return false;
-  }
-  let from = 0;
-  while (from <= transcript.length - field.length) {
-    const at = transcript.indexOf(field, from);
-    if (at < 0) {
-      return false;
-    }
-    const before = codePointEndingAt(transcript, at);
-    const after = codePointStartingAt(transcript, at + field.length);
+  pattern.lastIndex = 0;
+  for (const match of witness.text.matchAll(pattern)) {
+    const spoken = match[0];
     if (
-      !isFieldCharacter(before) &&
-      !isFieldCharacter(after) &&
-      !repeatedJoinBlocksMatch(transcript, at, field.length, repeatedJoins)
+      (!accepts || accepts(spoken)) &&
+      !repeatedJoinBlocksMatch(witness.text, match.index, spoken.length, witness.repeatedJoins)
     ) {
       return true;
     }
-    from = at + 1;
   }
   return false;
 }
 
 /**
- * A copied fragment must not mint a field. A match that starts on its leading
- * edge is the cut of the copy. A match that crosses the join counts only when
- * the copy is one code point and that code point finishes the field.
+ * Matches wholly inside an exact copy must be witnessed in the earlier text.
+ * At the leading edge, neither a copy nor an edited restatement opens a
+ * field. A crossing match counts when one repeated code point finishes it.
  */
 function repeatedJoinBlocksMatch(
   transcript: string,
@@ -417,11 +387,11 @@ function repeatedJoinBlocksMatch(
     if (join.additionLength <= 0 || join.index < 0 || join.index > transcript.length) {
       continue;
     }
-    if (at === join.index) {
+    const additionEnd = join.index + join.additionLength;
+    if (at === join.index || (join.kind === "copy" && at > join.index && end <= additionEnd)) {
       return true;
     }
     if (at < join.index && end > join.index) {
-      const additionEnd = join.index + join.additionLength;
       const addition = transcript.slice(join.index, additionEnd);
       if (!(isSingleCodePoint(addition) && end === additionEnd)) {
         return true;
@@ -440,47 +410,4 @@ function isSingleCodePoint(text: string): boolean {
     return false;
   }
   return String.fromCodePoint(point) === text;
-}
-
-/**
- * The code point ending at this UTF-16 index. A supplementary format
- * character is two units; reading one unit would end the field early.
- */
-function codePointEndingAt(text: string, index: number): string {
-  if (index <= 0) {
-    return "";
-  }
-  const tail = index - 1;
-  const unit = text.charCodeAt(tail);
-  const lead = tail > 0 ? text.charCodeAt(tail - 1) : 0;
-  if (unit >= 0xdc00 && unit <= 0xdfff && lead >= 0xd800 && lead <= 0xdbff) {
-    return text.slice(tail - 1, index);
-  }
-  return text[tail] ?? "";
-}
-
-/** The code point starting at this UTF-16 index, or "" at the end. */
-function codePointStartingAt(text: string, index: number): string {
-  if (index < 0 || index >= text.length) {
-    return "";
-  }
-  const point = text.codePointAt(index);
-  if (point === undefined) {
-    return "";
-  }
-  return String.fromCodePoint(point);
-}
-
-/** Letters, numbers, underscore, Unicode format characters, variation selectors, category M marks, and unassigned default-ignorable code points continue a field. `Ada` does not match inside `Adam`. */
-function isFieldCharacter(char: string): boolean {
-  if (char === "") {
-    return false;
-  }
-  if (/^[\p{L}\p{N}\p{Cf}\p{Variation_Selector}_]$/u.test(char)) {
-    return true;
-  }
-  if (/^\p{M}$/u.test(char)) {
-    return true;
-  }
-  return /^\p{Cn}$/u.test(char) && /^\p{Default_Ignorable_Code_Point}$/u.test(char);
 }

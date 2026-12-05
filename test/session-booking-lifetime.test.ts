@@ -82,7 +82,7 @@ describe("Scheduling call closes its Appointment booking interface", () => {
       expect((await finished).status).toBe(ending === "socket closure" || ending === "duration cutoff" ? "completed" : "failed");
       expect(await call.execute("propose_appointment", args)).toEqual({ status: "invalid", message: "This scheduling call has ended." });
       expect(await call.execute("confirm_appointment", { confirmed: true, proposalId: "proposalId" in proposed ? proposed.proposalId : undefined })).toEqual({
-        status: "readback_incomplete", message: "This scheduling call has ended.",
+        status: "readback_incomplete", missingFields: [], message: "This scheduling call has ended.",
       });
     },
   );

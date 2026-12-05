@@ -33,6 +33,7 @@ function createBookingManager(
   google: ReturnType<typeof fakeGoogleCalendar>,
   fetchFn: typeof fetch = google.fetchFn,
   maxCallDurationMs?: number,
+  referenceTime = REFERENCE_TIME,
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), "scheduling-booking-call-"));
   const tokenProvider = { getAccessToken: async () => "test-access-token" };
@@ -40,7 +41,7 @@ function createBookingManager(
     fetchFn,
     tokenProvider,
     selection: SELECTION,
-    now: () => REFERENCE_TIME,
+    now: () => referenceTime,
     dataDir,
     createIds: () => ({ operationId: TEST_OPERATION_ID, eventId: TEST_EVENT_ID }),
     allowWrites: true,
@@ -54,7 +55,7 @@ function createBookingManager(
       fetchFn,
       tokenProvider,
       selection: SELECTION,
-      now: () => REFERENCE_TIME,
+      now: () => referenceTime,
     }),
     booking: { ...booking, openCall(options) {
       const call = booking.openCall(options);
@@ -70,13 +71,46 @@ function createBookingManager(
       return socket;
     },
     hangupCall: async () => undefined,
-    referenceTime: REFERENCE_TIME,
+    referenceTime,
     maxCallDurationMs,
   });
   return { manager, booking, dataDir, executions };
 }
 
 describe("controlled inbound call with appointment booking", () => {
+  it("books from a Grok Voice 3.0 spoken readback", async () => {
+    const sockets: FakeRealtimeSocket[] = [];
+    const google = fakeGoogleCalendar({});
+    const referenceTime = new Date("2026-12-01T18:37:00Z");
+    const { manager } = createBookingManager(sockets, google, undefined, undefined, referenceTime);
+    const socket = await openTelephoneSession(sockets, manager, {
+      callId: "call-spoken-readback",
+      webhookId: "evt_spoken_readback",
+    });
+    await toolRoundTrip(socket, "tool-propose", "propose_appointment", {
+      callerName: "Jordan Smith",
+      callbackNumber: "+15551234567",
+      callbackConfirmed: true,
+      date: "2026-12-04",
+      startTime: "14:00",
+    });
+    const proposed = toolOutputs(socket)[0] as { status: string; proposalId: string };
+    expect(proposed.status).toBe("proposed");
+    receiveAssistantResponse(socket, {
+      responseId: "resp-spoken-readback",
+      payloadTranscript:
+        "I have a proposal for Jordan Smith, callback number plus one, five five five, one two three, four five six seven, on Friday, December fourth, twenty twenty-six, starting at two PM and ending at two thirty PM, Eastern Time. Would you like me to confirm this appointment?",
+    });
+    await toolRoundTrip(socket, "tool-confirm", "confirm_appointment", {
+      confirmed: true,
+      proposalId: proposed.proposalId,
+    });
+    socket.close();
+
+    expect(toolOutputs(socket)[1]).toMatchObject({ status: "booked", eventExists: true });
+    expect(google.writes).toHaveLength(1);
+  });
+
   it("books one appointment through the telephone flow after explicit confirmation", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const google = fakeGoogleCalendar({});
@@ -100,6 +134,10 @@ describe("controlled inbound call with appointment booking", () => {
     expect(update.session.instructions.toLowerCase()).toContain("confirm");
     expect(update.session.instructions.toLowerCase()).toContain("do not request an email");
     expect(update.session.instructions.toLowerCase()).toContain("jacob will call");
+    expect(update.session.instructions).toContain("Say the readback string from propose_appointment word for word");
+    expect(update.session.instructions).toContain("give one fresh complete readback of the current proposal");
+    expect(update.session.instructions).toContain("Never mention the system, a rejection, or internal checks to the caller");
+    expect(update.session.instructions).toContain("If confirmation for the same proposal returns readback_incomplete again, apologize, say you cannot complete the booking right now, and invite the caller to try again later");
 
     await toolRoundTrip(socket, "tool-propose", "propose_appointment", {
       callerName: "Ada Lovelace",
@@ -112,21 +150,21 @@ describe("controlled inbound call with appointment booking", () => {
     expect(google.writes).toEqual([]);
     const proposed = toolOutputs(socket)[0] as {
       status: string;
-      readback: { callbackNumber: string; startTime: string; endTime: string };
+      fields: { callbackNumber: string; startTime: string; endTime: string };
     };
     expect(proposed.status).toBe("proposed");
-    expect(proposed.readback.callbackNumber).toBe("+15551239876");
-    expect(proposed.readback.startTime).toBe("10:00");
-    expect(proposed.readback.endTime).toBe("10:30");
+    expect(proposed.fields.callbackNumber).toBe("+15551239876");
+    expect(proposed.fields.startTime).toBe("10:00");
+    expect(proposed.fields.endTime).toBe("10:30");
 
     // Delta and done are one streamed copy. That copy has to contain every
     // returned field, including purpose. The payload is a second copy.
     receiveAssistantResponse(socket, {
       responseId: "resp-readback-1",
-      transcriptDelta: "Ada Lovelace, callback +15551239876, 2026-09-11 ",
-      transcriptDone: "10:00 to 10:30 America/New_York. Purpose: Website review.",
+      transcriptDelta: "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ",
+      transcriptDone: "ten AM to ten thirty AM Eastern Time. Purpose: Website review.",
       payloadTranscript:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York. Purpose: Website review!",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review!",
     });
     await toolRoundTrip(socket, "tool-confirm", "confirm_appointment", {
       confirmed: true,
@@ -269,12 +307,12 @@ describe("controlled inbound call with appointment booking", () => {
       type: "response.output_audio_transcript.delta",
       response_id: "resp-other",
       delta:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York. Purpose: Website review.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review.",
     });
     socket.receive({
       type: "conversation.item.input_audio_transcription.completed",
       transcript:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York. Purpose: Website review.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review.",
     });
     receiveAssistantResponse(socket, {
       responseId: "resp-chatter",
@@ -314,9 +352,9 @@ describe("controlled inbound call with appointment booking", () => {
       responseId: "resp-cut-off",
       status: "cancelled",
       transcriptDelta:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York. Purpose: Website review.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review.",
       payloadTranscript:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York. Purpose: Website review.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review.",
     });
     await toolRoundTrip(socket, "tool-confirm", "confirm_appointment", {
       confirmed: true,
@@ -347,7 +385,7 @@ describe("controlled inbound call with appointment booking", () => {
     receiveAssistantResponse(socket, {
       responseId: "resp-first-readback",
       transcriptDelta:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
     });
     await toolRoundTrip(socket, "tool-2", "propose_appointment", {
       callerName: "Ada Lovelace",
@@ -364,7 +402,7 @@ describe("controlled inbound call with appointment booking", () => {
     receiveAssistantResponse(socket, {
       responseId: "resp-old-readback",
       transcriptDelta:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
     });
     await toolRoundTrip(socket, "tool-4", "confirm_appointment", {
       confirmed: true,
@@ -373,7 +411,7 @@ describe("controlled inbound call with appointment booking", () => {
     receiveAssistantResponse(socket, {
       responseId: "resp-new-readback",
       transcriptDelta:
-        "Ada Lovelace, callback +15559876543, 2026-09-11 14:00 to 14:30 America/New_York.",
+        "Ada Lovelace, callback 555-987-6543, Friday, September eleventh, two PM to two thirty PM Eastern Time.",
     });
     await toolRoundTrip(socket, "tool-5", "confirm_appointment", {
       confirmed: true,
@@ -384,7 +422,7 @@ describe("controlled inbound call with appointment booking", () => {
     const outputs = toolOutputs(socket);
     expect(outputs[1]).toMatchObject({
       status: "proposed",
-      readback: { callbackNumber: "+15559876543", startTime: "14:00" },
+      fields: { callbackNumber: "+15559876543", startTime: "14:00" },
     });
     expect(outputs[2]).toMatchObject({ status: "readback_incomplete" });
     expect(outputs[3]).toMatchObject({ status: "readback_incomplete" });
@@ -433,7 +471,7 @@ describe("controlled inbound call with appointment booking", () => {
     receiveAssistantResponse(socket, {
       responseId: "resp-disconnect",
       payloadTranscript:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
     });
     socket.receive({
       type: "response.function_call_arguments.done",
@@ -495,7 +533,7 @@ describe("controlled inbound call with appointment booking", () => {
     receiveAssistantResponse(socket, {
       responseId: "resp-repeat",
       transcriptDelta:
-        "Ada Lovelace, callback +15551239876, 2026-09-11 10:00 to 10:30 America/New_York.",
+        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
     });
     await toolRoundTrip(socket, "tool-2", "confirm_appointment", {
       confirmed: true,

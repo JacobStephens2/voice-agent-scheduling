@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createAppointmentLedger, type BookingRecord } from "../src/calendar/appointment-ledger.js";
 import { createAppointmentBooking, type AppointmentBookingCall, type BookingToolOptions } from "../src/calendar/booking-tool.js";
-import { assistantResponseEvents, completeReadback, fakeGoogleCalendar, readbackText, TEST_EVENT_ID } from "./helpers.js";
+import { assistantResponseEvents, completeReadback, fakeGoogleCalendar, TEST_EVENT_ID } from "./helpers.js";
 
 const NOW = new Date("2026-09-07T14:00:00-04:00");
 const ARGS = {
@@ -49,10 +49,10 @@ function fixture(options: BookingToolOptions = {}) {
 
 async function propose(call: AppointmentBookingCall, extra: Record<string, unknown> = {}) {
   const result = await call.execute("propose_appointment", { ...ARGS, ...extra });
-  if (result.status !== "proposed" || !result.proposalId || !result.readback) {
+  if (result.status !== "proposed") {
     throw new Error("Expected Appointment proposal");
   }
-  return { ...result, proposalId: result.proposalId, readback: result.readback };
+  return result;
 }
 
 function holdReconciliation(f: ReturnType<typeof fixture>) {
@@ -78,7 +78,7 @@ describe("Appointment booking call lifetime", () => {
       status: "invalid", message: "This scheduling call has ended.",
     });
     expect(await call.execute("confirm_appointment", confirmation)).toEqual({
-      status: "readback_incomplete", message: "This scheduling call has ended.",
+      status: "readback_incomplete", missingFields: [], message: "This scheduling call has ended.",
     });
     const fresh = booking.openCall({ callId: "same-call" });
     expect(await fresh.execute("confirm_appointment", confirmation)).toMatchObject({ status: "readback_incomplete" });
@@ -134,7 +134,7 @@ describe("Appointment booking call lifetime", () => {
       const stored = readFileSync(join(f.dataDir, "bookings.jsonl"), "utf8");
       for (const detail of [ARGS.callerName, ARGS.callbackNumber, ARGS.purpose]) expect(stored).not.toContain(detail);
       expect(await call.execute("confirm_appointment", args)).toEqual({
-        status: "readback_incomplete", message: "This scheduling call has ended.",
+        status: "readback_incomplete", missingFields: [], message: "This scheduling call has ended.",
       });
     },
   );
@@ -177,7 +177,7 @@ describe("Appointment booking call lifetime", () => {
       }]);
       expect(f.google.writes).toEqual([]);
       expect(await call.execute("confirm_appointment", { confirmed: true, proposalId: proposed.proposalId })).toEqual({
-        status: "readback_incomplete", message: "This scheduling call has ended.",
+        status: "readback_incomplete", missingFields: [], message: "This scheduling call has ended.",
       });
     },
   );
@@ -192,7 +192,7 @@ describe("Appointment booking call lifetime", () => {
     } } });
     const call = f.booking.openCall({ callId: "incomplete-readback" });
     const proposed = await propose(call);
-    const events = assistantResponseEvents({ responseId: "partial", transcriptDelta: readbackText(proposed.readback) });
+    const events = assistantResponseEvents({ responseId: "partial", transcriptDelta: proposed.readback });
     call.observe(events[0]!);
     const reconciliation = holdReconciliation(f);
     await entered.promise;
