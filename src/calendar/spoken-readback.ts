@@ -6,7 +6,7 @@ export type ReadbackField = keyof Omit<AppointmentProposal, "proposalId" | "call
 interface FieldPattern {
   readonly field: ReadbackField;
   readonly pattern: RegExp;
-  readonly accepts?: (text: string) => boolean;
+  readonly accepts?: (text: string, before: string, after: string) => boolean;
 }
 
 const DIGITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
@@ -33,7 +33,22 @@ const WORD_SPACE = String.raw`[\s\p{Pd}]+`;
 const FIELD_SPACE = String.raw`[\s\p{P}]+`;
 const DIGIT_WORDS = [...DIGITS, "oh"];
 const PHONE_PART = `(?:[0-9]+|${DIGIT_WORDS.join("|")})${FIELD_END}`;
-const PHONE_PATTERN = String.raw`(?:\+\s*|plus[\s\p{Pd}]+)?${PHONE_PART}(?:[\s,.()\p{Pd}]+${PHONE_PART})*`;
+// A period followed by whitespace ends the number. An inline period groups digits.
+const PHONE_GROUP = String.raw`(?:[\s,()\p{Pd}]+|\.(?=\S))`;
+const PHONE_PATTERN = String.raw`(?:\+\s*|plus[\s\p{Pd}]+)?${PHONE_PART}(?:${PHONE_GROUP}${PHONE_PART})*`;
+
+const TENS_WORDS = TENS.filter(Boolean).join("|");
+const UNIT_WORDS = DIGITS.slice(1).join("|");
+const CARDINAL_PATTERN = `(?:[0-9]+|(?:${TENS_WORDS})(?:${WORD_SPACE}(?:${UNIT_WORDS}))?|${SMALL_NUMBERS.join("|")})`;
+const HOUR_MINUTE_SEPARATOR = `(?:\\s*:\\s*|${WORD_SPACE})`;
+const OCLOCK = String.raw`o[’'\s]*clock`;
+const ZERO_MINUTES = `zero${WORD_SPACE}zero`;
+const CLOCK_PATTERN = `${CARDINAL_PATTERN}(?:${HOUR_MINUTE_SEPARATOR}(?:${ZERO_MINUTES}|${CARDINAL_PATTERN})|${WORD_SPACE}${OCLOCK})?\\s*${meridiemPattern("[ap]")}`;
+const RANGE_CONNECTOR = String.raw`\.?\s*(?:(?:to|through|until)\s+|[–—]\s*)`;
+const PRECEDING_RANGE_START = new RegExp(`${FIELD_START}${CLOCK_PATTERN}${RANGE_CONNECTOR}$`, "iu");
+const FOLLOWING_RANGE_END = new RegExp(`^${RANGE_CONNECTOR}${CLOCK_PATTERN}`, "iu");
+const TIMEZONE_PATTERN = `Eastern(?:${WORD_SPACE}Time|${WORD_SPACE}(?:[a-z]+${WORD_SPACE}){1,3}Time)?`;
+const EASTERN = new RegExp(`^Eastern(?:${WORD_SPACE}Time)?$`, "iu");
 
 export function prepareSpokenReadback(proposal: AppointmentProposal, referenceTime: Date) {
   const year = Number(proposal.date.slice(0, 4));
@@ -46,15 +61,19 @@ export function prepareSpokenReadback(proposal: AppointmentProposal, referenceTi
   const start = timeReadback(proposal.startTime);
   const end = timeReadback(proposal.endTime);
   const date = `${weekday}, ${month} ${ORDINALS[day]}${includeYear ? `, ${spokenYear(year)}` : ""}`;
+  const spokenDay = dayPattern(day);
+  const monthFirst = `${month}${WORD_SPACE}(?:the${WORD_SPACE})?${spokenDay}`;
+  const dayFirst = `(?:the${WORD_SPACE})?${spokenDay}${WORD_SPACE}of${WORD_SPACE}${month}${FIELD_END}`;
+  const datePattern = `${weekday}${FIELD_SPACE}(?:${monthFirst}|${dayFirst})${yearPattern(year, includeYear)}`;
   const timezone = "Eastern Time";
-  const sentence = `${proposal.callerName}, ${callback.spoken}, ${date}, ${start.spoken} to ${end.spoken} ${timezone}`;
+  const sentence = `${proposal.callerName}, callback number ${callback.spoken}, ${date}, ${start.spoken} to ${end.spoken} ${timezone}`;
   const fields: FieldPattern[] = [
     fieldPattern("callerName", textPattern(proposal.callerName)),
     fieldPattern("callbackNumber", PHONE_PATTERN, callback.accepts),
-    fieldPattern("date", `${weekday}${FIELD_SPACE}${month}${WORD_SPACE}${dayPattern(day)}${yearPattern(year, includeYear)}`),
-    fieldPattern("startTime", start.pattern),
-    fieldPattern("endTime", end.pattern),
-    fieldPattern("timezone", `Eastern(?:${WORD_SPACE}Time)?`),
+    fieldPattern("date", datePattern),
+    fieldPattern("startTime", CLOCK_PATTERN, (text, before) => start.pattern.test(text) && !PRECEDING_RANGE_START.test(before)),
+    fieldPattern("endTime", CLOCK_PATTERN, (text, _before, after) => end.pattern.test(text) && !FOLLOWING_RANGE_END.test(after)),
+    fieldPattern("timezone", TIMEZONE_PATTERN, (text) => EASTERN.test(text)),
   ];
   if (proposal.purpose) {
     fields.push(fieldPattern("purpose", textPattern(proposal.purpose)));
@@ -71,8 +90,12 @@ function escapePattern(text: string): string {
 }
 
 function textPattern(text: string): string {
-  const parts = text.split(/[\s\p{P}]+/u).filter(Boolean);
-  return parts.length ? parts.map(escapePattern).join(FIELD_SPACE) : "(?!)";
+  const words = text.match(/(?:[^\s\p{P}]|['’])+/gu) ?? [];
+  const patterns = words.map((word) => word.split(/['’]+/u)
+    .filter(Boolean)
+    .map((part) => Array.from(part, escapePattern).join("['’]?"))
+    .join(`(?:${FIELD_SPACE})?`)).filter(Boolean);
+  return patterns.length ? patterns.join(FIELD_SPACE) : "(?!)";
 }
 
 function cardinal(number: number): string {
@@ -124,33 +147,32 @@ function yearPattern(year: number, required: boolean): string {
     ? `(?:0${remainder}|(?:oh|zero)${WORD_SPACE}${numberPattern(remainder)})`
     : numberPattern(remainder);
   const expected = `(?:${year}|${century}${WORD_SPACE}${centuryWords}|${thousandWords.join(WORD_SPACE)})${FIELD_END}`;
-  if (required) return `${FIELD_SPACE}${expected}`;
+  const yearPrefix = `${FIELD_SPACE}(?:(?:of|in)${WORD_SPACE})?`;
+  if (required) return `${yearPrefix}${expected}`;
 
   // An omitted year is valid. An explicitly spoken different year is not.
-  const decades = TENS.filter(Boolean).join("|");
-  const decadesOrTeens = [...SMALL_NUMBERS.slice(10), ...TENS.filter(Boolean)].join("|");
-  const pair = `(?:[0-9]{2}|(?:${decades})(?:${WORD_SPACE}(?:${DIGITS.slice(1).join("|")}))?|${decadesOrTeens})`;
+  const teens = SMALL_NUMBERS.slice(10).join("|");
+  const pair = `(?:[0-9]{2}|(?:${TENS_WORDS})(?:${WORD_SPACE}(?:${UNIT_WORDS}))?|${teens})`;
   const anyYear = `(?:[0-9]{4}|(?:${DIGITS.slice(1).join("|")}|[1-9])${WORD_SPACE}thousand|${pair}${WORD_SPACE}(?:${pair}|hundred|(?:oh|zero)${WORD_SPACE}(?:${DIGIT_WORDS.join("|")}|[0-9])))${FIELD_END}`;
-  return `(?:${FIELD_SPACE}${expected}|(?!${FIELD_SPACE}${anyYear}(?!${WORD_SPACE}${meridiemPattern("[ap]")})))`;
+  return `(?:${yearPrefix}${expected}|(?!${yearPrefix}${anyYear}(?!${WORD_SPACE}${meridiemPattern("[ap]")})))`;
 }
 
 function meridiemPattern(half: string): string {
   return String.raw`${half}[.\s]*m${FIELD_END}`;
 }
 
-function timeReadback(time: string): { spoken: string; pattern: string } {
+function timeReadback(time: string): { spoken: string; pattern: RegExp } {
   const hour24 = Number(time.slice(0, 2));
   const hour = hour24 % 12 || 12;
   const minute = Number(time.slice(3));
   const meridiem = hour24 < 12 ? "AM" : "PM";
   const spoken = `${cardinal(hour)}${minute ? ` ${cardinal(minute)}` : ""} ${meridiem}`;
-  const separator = `(?:\\s*:\\s*|${WORD_SPACE})`;
   const minutes = minute === 0
-    ? `(?:${separator}(?:00|0|zero(?:${WORD_SPACE}zero)?)|${WORD_SPACE}o[’'\\s]*clock)?`
-    : `${separator}${numberPattern(minute)}`;
+    ? `(?:${HOUR_MINUTE_SEPARATOR}(?:00|0|zero|${ZERO_MINUTES})|${WORD_SPACE}${OCLOCK})?`
+    : `${HOUR_MINUTE_SEPARATOR}${numberPattern(minute)}`;
   const hourDigits = `${hour < 10 ? "0?" : ""}${hour}`;
   const pattern = `(?:${hourDigits}|${cardinal(hour)})${minutes}\\s*${meridiemPattern(meridiem === "AM" ? "a" : "p")}`;
-  return { spoken, pattern };
+  return { spoken, pattern: new RegExp(`^${pattern}$`, "iu") };
 }
 
 function callbackReadback(e164: string) {

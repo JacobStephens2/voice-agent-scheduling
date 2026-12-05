@@ -32,6 +32,10 @@ export interface IncompleteReadback {
   readonly message: string;
 }
 
+export function incompleteReadback(message: string, missingFields: readonly ReadbackField[] = []): IncompleteReadback {
+  return { status: "readback_incomplete", missingFields: [...missingFields], message };
+}
+
 export type ConfirmationEligibility =
   | { readonly status: "eligible"; readonly proposal: AppointmentProposal }
   | IncompleteReadback;
@@ -90,35 +94,25 @@ export function createAppointmentProposals(options: {
     },
     checkConfirmation(args) {
       if (!current) {
-        return {
-          status: "readback_incomplete",
-          missingFields: [],
-          message: "There is no current appointment proposal on this call to confirm.",
-        };
+        return incompleteReadback("There is no current appointment proposal on this call to confirm.");
       }
       if (args.confirmed !== true) {
-        return {
-          status: "readback_incomplete",
-          missingFields: [...current.missingFields],
-          message:
-            "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
-        };
+        return incompleteReadback(
+          "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
+          current.missingFields,
+        );
       }
       if (typeof args.proposalId !== "string" || args.proposalId !== current.proposal.proposalId) {
-        return {
-          status: "readback_incomplete",
-          missingFields: [...current.missingFields],
-          message:
-            "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
-        };
+        return incompleteReadback(
+          "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
+          current.missingFields,
+        );
       }
       if (current.missingFields.length > 0) {
-        return {
-          status: "readback_incomplete",
-          missingFields: [...current.missingFields],
-          message:
-            "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
-        };
+        return incompleteReadback(
+          "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
+          current.missingFields,
+        );
       }
       return { status: "eligible", proposal: { ...current.proposal } };
     },

@@ -361,8 +361,9 @@ function containsField(
   pattern.lastIndex = 0;
   for (const match of witness.text.matchAll(pattern)) {
     const spoken = match[0];
+    const end = match.index + spoken.length;
     if (
-      (!accepts || accepts(spoken)) &&
+      (!accepts || accepts(spoken, witness.text.slice(0, match.index), witness.text.slice(end))) &&
       !repeatedJoinBlocksMatch(witness.text, match.index, spoken.length, witness.repeatedJoins)
     ) {
       return true;
@@ -372,7 +373,7 @@ function containsField(
 }
 
 /**
- * Matches wholly inside an exact copy must be witnessed in the earlier text.
+ * Matches that start inside an exact copy must be witnessed in the earlier text.
  * At the leading edge, neither a copy nor an edited restatement opens a
  * field. A crossing match counts when one repeated code point finishes it.
  */
@@ -388,7 +389,7 @@ function repeatedJoinBlocksMatch(
       continue;
     }
     const additionEnd = join.index + join.additionLength;
-    if (at === join.index || (join.kind === "copy" && at > join.index && end <= additionEnd)) {
+    if (at === join.index || (join.kind === "copy" && at > join.index && at < additionEnd)) {
       return true;
     }
     if (at < join.index && end > join.index) {

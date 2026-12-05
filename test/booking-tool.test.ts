@@ -81,7 +81,7 @@ describe("appointment booking tool", () => {
 
     expect(result).toMatchObject({
       status: "proposed",
-      readback: "Ada Lovelace, 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review",
+      readback: "Ada Lovelace, callback number 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review",
       fields: {
         callerName: "Ada Lovelace",
         callbackNumber: "+15551239876",

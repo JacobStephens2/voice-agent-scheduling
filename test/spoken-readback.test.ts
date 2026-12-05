@@ -10,7 +10,7 @@ const ARGS = {
   date: "2026-12-04",
   startTime: "14:00",
 };
-const READBACK = "Jordan Smith, 555-123-4567, Friday, December fourth, two PM to two thirty PM Eastern Time";
+const READBACK = "Jordan Smith, callback number 555-123-4567, Friday, December fourth, two PM to two thirty PM Eastern Time";
 const CAPTURED = [
   "I have a proposal for Jordan Smith, callback number plus one, five five five, one two three, four five six seven, on December fourth, twenty twenty-six, starting at two PM and ending at two thirty PM, Eastern Time. Would you like me to confirm this appointment?",
   "Here's the proposed appointment. Name: Jordan Smith. Callback number: plus one, five five five, one two three, four five six seven. Date: December fourth, twenty twenty-six. Start time: two o'clock PM. End time: two thirty PM. Timezone: America/New_York. No purpose was included in this proposal.",
@@ -51,6 +51,9 @@ describe("spoken Readback", () => {
         status: "readback_incomplete", missingFields: fixture === 2 ? ["date", "timezone"] : ["date"],
       });
       const withWeekday = transcript.replace("December fourth", "Friday, December fourth");
+      if (fixture === 2) {
+        expect(confirm(withWeekday)).toMatchObject({ status: "readback_incomplete", missingFields: ["timezone"] });
+      }
       expect(confirm(withWeekday.replace("America/New_York", "Eastern Time")).status).toBe("eligible");
     },
   );
@@ -62,13 +65,18 @@ describe("spoken Readback", () => {
     ["December fourth", "December fifth", "date"],
     ["December fourth", "December fourth, 2027", "date"],
     ["December fourth", "December fourth, two thousand twenty-seven", "date"],
+    ["December fourth", "December fourth of twenty twenty-seven", "date"],
     ["Friday", "Thursday", "date"],
     ["two PM", "three PM", "startTime"],
+    ["two PM", "1:02 PM", "startTime"],
+    ["two PM", "12:02 PM", "startTime"],
+    ["two PM", "twenty-two PM", "startTime"],
     ["two thirty PM", "three PM", "endTime"],
     ["two PM", "two AM", "startTime"],
     ["two PM", "two", "startTime"],
     ["Eastern Time", "", "timezone"],
     ["Eastern Time", "America/New_York", "timezone"],
+    ["Eastern Time", "Eastern European Time", "timezone"],
     ["Jordan Smith", "Jordan", "callerName"],
   ])("reports only the missing field for %s spoken as %s", (original, changed, field) => {
     expect(startProposal().confirm(READBACK.replace(original, changed))).toMatchObject({
@@ -78,7 +86,7 @@ describe("spoken Readback", () => {
 
   it("preserves the required year across midnight UTC while it is still December in Eastern Time", () => {
     const { proposal, confirm } = startProposal({ date: "2027-01-04" }, new Date("2027-01-01T01:00:00Z"));
-    const withoutYear = "Jordan Smith, 555-123-4567, Monday, January fourth, two PM to two thirty PM Eastern Time";
+    const withoutYear = "Jordan Smith, callback number 555-123-4567, Monday, January fourth, two PM to two thirty PM Eastern Time";
     expect(proposal.readback).toBe(withoutYear.replace("fourth", "fourth, twenty twenty-seven"));
     expect(confirm(withoutYear)).toMatchObject({ status: "readback_incomplete", missingFields: ["date"] });
     expect(confirm(proposal.readback.replace("twenty twenty-seven", "two thousand twenty-seven")).status).toBe("eligible");
@@ -89,6 +97,28 @@ describe("spoken Readback", () => {
     expect(confirm("Jordan Smith, 555-123-4567, Wednesday, December thirty-first, two PM to two thirty PM Eastern Time")).toMatchObject({
       status: "readback_incomplete", missingFields: ["date"],
     });
+  });
+
+  it.each(["two thirty PM to two PM", "two thirty P.M. to two P.M."])("rejects the reversed range %s", (range) => {
+    const reversed = READBACK.replace("two PM to two thirty PM", range);
+    expect(startProposal().confirm(reversed)).toMatchObject({
+      status: "readback_incomplete", missingFields: ["startTime", "endTime"],
+    });
+  });
+
+  it("accepts a day-first date and a phone sentence followed by a time", () => {
+    expect(startProposal().confirm(READBACK.replace("Friday, December fourth", "Friday the fourth of December")).status).toBe("eligible");
+    expect(startProposal().confirm("Jordan Smith. Callback 555-123-4567. 2 PM to 2:30 PM Eastern Time. Friday, December fourth.").status).toBe("eligible");
+  });
+
+  it("keeps a digit-like surname separate from the callback in the verbatim Readback", () => {
+    const { proposal, confirm } = startProposal({ callerName: "Jordan Oh" });
+    expect(confirm(proposal.readback).status).toBe("eligible");
+  });
+
+  it("accepts names with apostrophes omitted in the transcript", () => {
+    const { proposal, confirm } = startProposal({ callerName: "Jordan O'Neil" });
+    expect(confirm(proposal.readback.replace("O'Neil", "ONeil")).status).toBe("eligible");
   });
 
   it("accepts mixed digits and number words, clock punctuation, and text punctuation", () => {

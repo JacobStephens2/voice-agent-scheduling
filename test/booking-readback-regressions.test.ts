@@ -346,6 +346,17 @@ describe("Readback transcript regressions", () => {
     expect(verify(events, PROPOSAL)).toBe(false);
   });
 
+  it("does not form a name by extending the trailing edge of an exact copy", () => {
+    const copy = "The name is Ada";
+    const responseId = "resp-copy-trailing-name";
+    const deltas = [
+      `${copy}X. Call 555-123-9876, Friday, September eleventh, 10 AM to 10:30 AM Eastern Time. `,
+      copy,
+      " Lovelace.",
+    ].map((delta) => ({ type: "response.output_audio_transcript.delta", response_id: responseId, delta }));
+    expect(verify([...deltas, ...assistantResponseEvents({ responseId })], PROPOSAL)).toBe(false);
+  });
+
   it("finishes a readback when a one-code-point prefix makes the done transcript a small edit that still contains the deltas", () => {
     const events: Record<string, unknown>[] = [];
     const deltas =

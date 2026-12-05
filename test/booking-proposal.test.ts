@@ -104,7 +104,7 @@ describe("Appointment proposal eligibility", () => {
     const result = proposals.propose({ ...ARGS, purpose: "  " });
     expect(result).toMatchObject({
       status: "proposed",
-      readback: "Ada Lovelace, 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time",
+      readback: "Ada Lovelace, callback number 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time",
     });
     if (result.status !== "proposed") throw new Error(result.message);
     expect(result.fields).not.toHaveProperty("purpose");

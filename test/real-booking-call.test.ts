@@ -20,6 +20,7 @@ import {
 } from "./helpers.js";
 
 const REFERENCE_TIME = new Date("2026-09-07T14:00:00-04:00");
+const ADA_READBACK = "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.";
 const SELECTION = {
   primaryCalendarId: "primary",
   conflictCalendarIds: ["team"],
@@ -384,8 +385,7 @@ describe("controlled inbound call with appointment booking", () => {
     });
     receiveAssistantResponse(socket, {
       responseId: "resp-first-readback",
-      transcriptDelta:
-        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
+      transcriptDelta: ADA_READBACK,
     });
     await toolRoundTrip(socket, "tool-2", "propose_appointment", {
       callerName: "Ada Lovelace",
@@ -401,8 +401,7 @@ describe("controlled inbound call with appointment booking", () => {
     });
     receiveAssistantResponse(socket, {
       responseId: "resp-old-readback",
-      transcriptDelta:
-        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
+      transcriptDelta: ADA_READBACK,
     });
     await toolRoundTrip(socket, "tool-4", "confirm_appointment", {
       confirmed: true,
@@ -470,8 +469,7 @@ describe("controlled inbound call with appointment booking", () => {
     if (proposed?.status !== "proposed") throw new Error("Expected Appointment proposal");
     receiveAssistantResponse(socket, {
       responseId: "resp-disconnect",
-      payloadTranscript:
-        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
+      payloadTranscript: ADA_READBACK,
     });
     socket.receive({
       type: "response.function_call_arguments.done",
@@ -532,8 +530,7 @@ describe("controlled inbound call with appointment booking", () => {
     const proposed = toolOutputs(socket)[0] as { proposalId?: string };
     receiveAssistantResponse(socket, {
       responseId: "resp-repeat",
-      transcriptDelta:
-        "Ada Lovelace, callback 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.",
+      transcriptDelta: ADA_READBACK,
     });
     await toolRoundTrip(socket, "tool-2", "confirm_appointment", {
       confirmed: true,
