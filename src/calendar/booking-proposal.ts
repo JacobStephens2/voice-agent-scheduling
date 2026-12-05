@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { extractE164, isE164 } from "../phone.js";
 import { createBookingReadback, type ReadbackHandle } from "./booking-readback.js";
 import { prepareBookingDay, SCHEDULING_TIMEZONE } from "./policy.js";
+import { prepareSpokenReadback, type ReadbackField } from "./spoken-readback.js";
 
 export interface AppointmentProposal {
   readonly proposalId: string;
@@ -15,24 +16,29 @@ export interface AppointmentProposal {
   readonly purpose?: string;
 }
 
-export interface ProposeResult {
-  readonly status: "proposed" | "invalid";
-  readonly proposalId?: string;
-  readonly readback?: {
-    readonly callerName: string;
-    readonly callbackNumber: string;
-    readonly date: string;
-    readonly startTime: string;
-    readonly endTime: string;
-    readonly timezone: typeof SCHEDULING_TIMEZONE;
-    readonly purpose?: string;
-  };
+export type ProposeResult =
+  | {
+      readonly status: "proposed";
+      readonly proposalId: string;
+      readonly readback: string;
+      readonly fields: Omit<AppointmentProposal, "proposalId" | "callId">;
+      readonly message: string;
+    }
+  | { readonly status: "invalid"; readonly message: string };
+
+export interface IncompleteReadback {
+  readonly status: "readback_incomplete";
+  readonly missingFields: readonly ReadbackField[];
   readonly message: string;
+}
+
+export function incompleteReadback(message: string, missingFields: readonly ReadbackField[] = []): IncompleteReadback {
+  return { status: "readback_incomplete", missingFields: [...missingFields], message };
 }
 
 export type ConfirmationEligibility =
   | { readonly status: "eligible"; readonly proposal: AppointmentProposal }
-  | { readonly status: "readback_incomplete"; readonly message: string };
+  | IncompleteReadback;
 
 export interface AppointmentProposals {
   propose(args: Record<string, unknown>): ProposeResult;
@@ -49,29 +55,36 @@ export function createAppointmentProposals(options: {
   readonly referenceTime?: Date;
   readonly now: () => Date;
 }): AppointmentProposals {
-  let current: { proposal: AppointmentProposal; readbackFinished: boolean } | undefined;
+  let current: {
+    proposal: AppointmentProposal;
+    fields: ReturnType<typeof prepareSpokenReadback>["fields"];
+    missingFields: readonly ReadbackField[];
+  } | undefined;
   return {
     propose(args) {
-      const validated = validateProposal(args, options);
+      const referenceTime = options.referenceTime ?? options.now();
+      const validated = validateProposal(args, options.callId, referenceTime);
       if ("status" in validated) {
         return validated;
       }
-      current = { proposal: validated, readbackFinished: false };
-      const { proposalId, callId: _callId, ...readback } = validated;
-      const purposeLine = validated.purpose ? ` Purpose: ${validated.purpose}.` : "";
+      const { sentence, fields } = prepareSpokenReadback(validated, referenceTime);
+      current = { proposal: validated, fields, missingFields: fields.map(({ field }) => field) };
+      const { proposalId, callId: _callId, ...proposalFields } = validated;
       return {
         status: "proposed",
         proposalId,
-        readback,
-        message: `Please read back: ${validated.callerName}, callback ${validated.callbackNumber}, ${validated.date} ${validated.startTime}–${validated.endTime} ${SCHEDULING_TIMEZONE}.${purposeLine} Wait for explicit agreement before confirming.`,
+        readback: sentence,
+        fields: proposalFields,
+        message: "Say the readback word for word. Wait for explicit agreement before confirming.",
       };
     },
     openReadback() {
       const readback = createBookingReadback();
       return {
         observe(event) {
-          if (readback.observe(event, current?.proposal) && current) {
-            current.readbackFinished = true;
+          const missingFields = readback.observe(event, current?.fields);
+          if (current?.missingFields.length && missingFields) {
+            current.missingFields = missingFields;
           }
         },
         close() {
@@ -81,31 +94,25 @@ export function createAppointmentProposals(options: {
     },
     checkConfirmation(args) {
       if (!current) {
-        return {
-          status: "readback_incomplete",
-          message: "There is no current appointment proposal on this call to confirm.",
-        };
+        return incompleteReadback("There is no current appointment proposal on this call to confirm.");
       }
       if (args.confirmed !== true) {
-        return {
-          status: "readback_incomplete",
-          message:
-            "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
-        };
+        return incompleteReadback(
+          "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
+          current.missingFields,
+        );
       }
       if (typeof args.proposalId !== "string" || args.proposalId !== current.proposal.proposalId) {
-        return {
-          status: "readback_incomplete",
-          message:
-            "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
-        };
+        return incompleteReadback(
+          "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
+          current.missingFields,
+        );
       }
-      if (!current.readbackFinished) {
-        return {
-          status: "readback_incomplete",
-          message:
-            "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
-        };
+      if (current.missingFields.length > 0) {
+        return incompleteReadback(
+          "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
+          current.missingFields,
+        );
       }
       return { status: "eligible", proposal: { ...current.proposal } };
     },
@@ -113,7 +120,7 @@ export function createAppointmentProposals(options: {
       if (
         captured.callId !== options.callId ||
         current?.proposal.proposalId !== captured.proposalId ||
-        !current.readbackFinished
+        current.missingFields.length > 0
       ) {
         return undefined;
       }
@@ -134,18 +141,15 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
 }
 
-function invalid(message: string): ProposeResult {
+function invalid(message: string): Extract<ProposeResult, { status: "invalid" }> {
   return { status: "invalid", message };
 }
 
 function validateProposal(
   args: Record<string, unknown>,
-  options: {
-    readonly callId: string;
-    readonly referenceTime?: Date;
-    readonly now: () => Date;
-  },
-): AppointmentProposal | ProposeResult {
+  callId: string,
+  referenceTime: Date,
+): AppointmentProposal | Extract<ProposeResult, { status: "invalid" }> {
   const callerName = asString(args.callerName);
   if (!callerName) {
     return invalid("Please ask the caller for their name before proposing an appointment.");
@@ -167,7 +171,6 @@ function validateProposal(
   if (!date || !startTime) {
     return invalid("Please include the chosen date and Eastern start time.");
   }
-  const referenceTime = options.referenceTime ?? options.now();
   const day = prepareBookingDay(date, referenceTime);
   const slot = day.window === "invalid_date"
     ? undefined
@@ -180,7 +183,7 @@ function validateProposal(
   const purpose = asString(args.purpose);
   return {
     proposalId: randomBytes(16).toString("hex"),
-    callId: options.callId,
+    callId,
     callerName,
     callbackNumber,
     date: slot.date,

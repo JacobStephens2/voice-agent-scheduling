@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createAppointmentProposals } from "../src/calendar/booking-proposal.js";
-import { assistantResponseEvents, readbackText } from "./helpers.js";
+import { assistantResponseEvents } from "./helpers.js";
 
 const NOW = new Date("2026-09-07T14:00:00-04:00");
 const CALL_ID = "proposal-call";
@@ -21,10 +21,10 @@ function propose(
   extra: Record<string, unknown> = {},
 ) {
   const result = proposals.propose({ ...ARGS, ...extra });
-  if (result.status !== "proposed" || !result.proposalId || !result.readback) {
+  if (result.status !== "proposed") {
     throw new Error("Expected Appointment proposal and Readback fields");
   }
-  return { ...result, proposalId: result.proposalId, readback: result.readback };
+  return result;
 }
 
 function check(proposals: ReturnType<typeof owner>, proposalId: string) {
@@ -46,7 +46,7 @@ function speak(
   const handle = proposals.openReadback();
   for (const event of assistantResponseEvents({
     responseId: "readback",
-    transcriptDelta: readbackText(proposed.readback),
+    transcriptDelta: proposed.readback,
   })) {
     handle.observe(event);
   }
@@ -59,18 +59,18 @@ describe("Appointment proposal eligibility", () => {
     const proposed = propose(proposals, {
       callerName: " Ada Lovelace ", callbackNumber: "555-123-9876", purpose: " Website review ",
     });
-    expect(proposed.readback).toEqual({
+    expect(proposed.fields).toEqual({
       callerName: "Ada Lovelace", callbackNumber: "+15551239876", date: "2026-09-11",
       startTime: "10:00", endTime: "10:30", timezone: "America/New_York", purpose: "Website review",
     });
     expect(proposed.proposalId).toMatch(/^[0-9a-f]{32}$/);
     expect(check(proposals, proposed.proposalId)).toMatchObject({ status: "readback_incomplete" });
     expect(proposals.currentForInsert({
-      ...proposed.readback, callId: CALL_ID, proposalId: proposed.proposalId,
+      ...proposed.fields, callId: CALL_ID, proposalId: proposed.proposalId,
     })).toBeUndefined();
     speak(proposals, proposed);
     expect(check(proposals, proposed.proposalId)).toEqual({
-      status: "eligible", proposal: { ...proposed.readback, callId: CALL_ID, proposalId: proposed.proposalId },
+      status: "eligible", proposal: { ...proposed.fields, callId: CALL_ID, proposalId: proposed.proposalId },
     });
   });
 
@@ -102,31 +102,35 @@ describe("Appointment proposal eligibility", () => {
     expect(createAppointmentProposals(options).propose({ ...ARGS, purpose: "  " })).toMatchObject({ status: "invalid" });
     const proposals = createAppointmentProposals({ ...options, referenceTime: NOW });
     const result = proposals.propose({ ...ARGS, purpose: "  " });
-    expect(result).toMatchObject({ status: "proposed" });
-    expect(result.readback).not.toHaveProperty("purpose");
-    expect(result.message).toBe(
-      "Please read back: Ada Lovelace, callback +15551239876, 2026-09-11 10:00–10:30 America/New_York. Wait for explicit agreement before confirming.",
-    );
+    expect(result).toMatchObject({
+      status: "proposed",
+      readback: "Ada Lovelace, callback number 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time",
+    });
+    if (result.status !== "proposed") throw new Error(result.message);
+    expect(result.fields).not.toHaveProperty("purpose");
   });
 
   it("keeps the initial refusal precedence and never consumes earned readiness", () => {
     const proposals = owner();
     expect(proposals.checkConfirmation({ confirmed: false, proposalId: "stale" })).toEqual({
-      status: "readback_incomplete", message: "There is no current appointment proposal on this call to confirm.",
+      status: "readback_incomplete", missingFields: [], message: "There is no current appointment proposal on this call to confirm.",
     });
     const proposed = propose(proposals);
     expect(proposals.checkConfirmation({ confirmed: false, proposalId: "stale" })).toEqual({
       status: "readback_incomplete",
+      missingFields: ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"],
       message: "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
     });
     for (const proposalId of [undefined, 42, "stale"]) {
       expect(proposals.checkConfirmation({ confirmed: true, proposalId })).toEqual({
         status: "readback_incomplete",
+        missingFields: ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"],
         message: "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
       });
     }
     expect(check(proposals, proposed.proposalId)).toEqual({
       status: "readback_incomplete",
+      missingFields: ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"],
       message: "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
     });
     speak(proposals, proposed);
@@ -163,7 +167,7 @@ describe("Appointment proposal eligibility", () => {
     const proposals = owner();
     const first = propose(proposals);
     const handle = proposals.openReadback();
-    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: readbackText(first.readback) });
+    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: first.readback });
     handle.observe(events[0]!);
     const identical = propose(proposals);
     expect(check(proposals, identical.proposalId)).toMatchObject({ status: "readback_incomplete" });
@@ -186,7 +190,7 @@ describe("Appointment proposal eligibility", () => {
     const other = otherCall === CALL_ID ? proposed : propose(otherOwner);
     const one = proposals.openReadback();
     const two = otherOwner.openReadback();
-    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: readbackText(proposed.readback) });
+    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: proposed.readback });
     one.observe(events[0]!);
     two.observe(events[1]!);
     expect(check(otherOwner, other.proposalId)).toMatchObject({ status: "readback_incomplete" });
@@ -203,7 +207,7 @@ describe("Appointment proposal eligibility", () => {
     const proposals = owner();
     const proposed = propose(proposals);
     const closed = proposals.openReadback();
-    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: readbackText(proposed.readback) });
+    const events = assistantResponseEvents({ responseId: "same", transcriptDelta: proposed.readback });
     closed.observe(events[0]!);
     closed.close();
     closed.close();
@@ -220,11 +224,11 @@ describe("Appointment proposal eligibility", () => {
     const proposed = propose(proposals);
     const handle = proposals.openReadback();
     handle.observe({ type: "response.done", response: {
-      status: "completed", output: [{ content: [{ transcript: readbackText(proposed.readback) }] }],
+      status: "completed", output: [{ content: [{ transcript: proposed.readback }] }],
     } });
     expect(check(proposals, proposed.proposalId)).toMatchObject({ status: "eligible" });
     for (const options of [
-      { status: "cancelled", transcriptDelta: readbackText(proposed.readback) },
+      { status: "cancelled", transcriptDelta: proposed.readback },
       { transcriptDelta: "An incomplete Readback" },
     ]) {
       for (const event of assistantResponseEvents({ responseId: "same", ...options })) handle.observe(event);
@@ -236,9 +240,9 @@ describe("Appointment proposal eligibility", () => {
   it("returns defensive snapshots of proposal fields at both eligibility gates", () => {
     const proposals = owner();
     const proposed = propose(proposals);
-    const originalFields = { ...proposed.readback };
-    Object.assign(proposed.readback, { callerName: "Changed result", startTime: "14:00" });
-    speak(proposals, { ...proposed, readback: originalFields });
+    const originalFields = { ...proposed.fields };
+    Object.assign(proposed.fields, { callerName: "Changed result", startTime: "14:00" });
+    speak(proposals, proposed);
     const captured = eligible(proposals, proposed.proposalId);
     Object.assign(captured, { callerName: "Changed snapshot", startTime: "15:00" });
     const current = proposals.currentForInsert(captured);

@@ -905,7 +905,7 @@ describe("retention cleanup and recovery", () => {
     });
     receiveAssistantResponse(socket, {
       responseId: "resp-public-1",
-      transcriptDelta: `${CALLER_NAME}, callback ${CALLBACK_NUMBER}, ${FRIDAY_DATE} 10:00 to 10:30 America/New_York.`,
+      transcriptDelta: `${CALLER_NAME}, callback ${CALLBACK_NUMBER}, Friday, September eleventh, ten AM to ten thirty AM Eastern Time.`,
     });
     const proposed = toolOutputs(socket)[0] as { status: string; proposalId?: string };
     expect(proposed.status).toBe("proposed");
@@ -943,7 +943,7 @@ describe("retention cleanup and recovery", () => {
     });
     receiveAssistantResponse(afterSocket, {
       responseId: "resp-public-2",
-      transcriptDelta: `${CALLER_NAME}, callback ${CALLBACK_NUMBER}, ${FRIDAY_DATE} 14:00 to 14:30 America/New_York.`,
+      transcriptDelta: `${CALLER_NAME}, callback ${CALLBACK_NUMBER}, Friday, September eleventh, two PM to two thirty PM Eastern Time.`,
     });
     const proposedAgain = toolOutputs(afterSocket)[0] as { proposalId?: string };
     await toolRoundTrip(afterSocket, "tool-confirm-2", "confirm_appointment", {

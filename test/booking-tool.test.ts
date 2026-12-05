@@ -81,7 +81,8 @@ describe("appointment booking tool", () => {
 
     expect(result).toMatchObject({
       status: "proposed",
-      readback: {
+      readback: "Ada Lovelace, callback number 555-123-9876, Friday, September eleventh, ten AM to ten thirty AM Eastern Time. Purpose: Website review",
+      fields: {
         callerName: "Ada Lovelace",
         callbackNumber: "+15551239876",
         date: "2026-09-11",
@@ -91,12 +92,6 @@ describe("appointment booking tool", () => {
         purpose: "Website review",
       },
     });
-    expect(result.message).toContain("Ada Lovelace");
-    expect(result.message).toContain("+15551239876");
-    expect(result.message).toContain("2026-09-11");
-    expect(result.message).toContain("10:00");
-    expect(result.message).toContain("10:30");
-    expect(result.message).toContain("America/New_York");
     expect(google.writes).toEqual([]);
   });
 

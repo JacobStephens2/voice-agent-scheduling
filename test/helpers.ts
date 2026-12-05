@@ -7,8 +7,10 @@ import type { StructuredCallEvidence } from "../src/evidence.js";
 import type { CallLifecycleManager } from "../src/lifecycle.js";
 import type { BookingTool } from "../src/session.js";
 import type { FakeRealtimeSocket } from "./fake-socket.js";
-import type { ProposeResult } from "../src/calendar/booking-proposal.js";
 import type { AppointmentBookingCall, BookingToolResult } from "../src/calendar/booking-tool.js";
+import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
+import { createBookingReadback } from "../src/calendar/booking-readback.js";
+import { prepareSpokenReadback } from "../src/calendar/spoken-readback.js";
 
 export const WEBHOOK_SECRET = "whsec_dGVzdHNlY3JldGZvcnNpZ25pbmd3ZWI=";
 export const REQUIRED_MODEL = "grok-voice-3.0";
@@ -246,33 +248,34 @@ export function receiveAssistantResponse(
   }
 }
 
-/** Speak the exact returned fields through the same events production observes. */
+/** Speak the returned Readback through the same events production observes. */
 export function completeReadback(
   call: AppointmentBookingCall,
   proposed: BookingToolResult,
 ): void {
-  if (proposed.status !== "proposed" || !("readback" in proposed) || !proposed.readback) {
-    throw new Error("Expected returned Readback fields");
+  if (proposed.status !== "proposed") {
+    throw new Error("Expected a successful Appointment proposal");
   }
   for (const event of assistantResponseEvents({
     responseId: "test-readback",
-    transcriptDelta: readbackText(proposed.readback),
+    transcriptDelta: proposed.readback,
   })) {
     call.observe(event);
   }
 }
 
-export function readbackText(fields: NonNullable<ProposeResult["readback"]>): string {
-  return [
-    fields.callerName,
-    fields.callbackNumber,
-    fields.date,
-    fields.startTime,
-    fields.endTime,
-    fields.timezone,
-    ...(fields.purpose ? [fields.purpose] : []),
-  ].join(", ");
+export function createReadbackVerifier() {
+  const readback = createBookingReadback();
+  const referenceTime = new Date("2026-09-07T18:00:00Z");
+  return {
+    observe(event: Readonly<Record<string, unknown>>, proposal?: AppointmentProposal): boolean {
+      const fields = proposal && prepareSpokenReadback(proposal, referenceTime).fields;
+      return readback.observe(event, fields)?.length === 0;
+    },
+    close: readback.close,
+  };
 }
+
 
 export async function toolRoundTrip(
   socket: FakeRealtimeSocket,

@@ -134,12 +134,18 @@ On the host, credential and selection files live under
   `confirm_appointment` creates the appointment only when the caller has
   explicitly agreed (`confirmed: true`), the `proposalId` is the current one,
   and a completed assistant response has already read that proposal back.
-  Otherwise it returns `readback_incomplete` and creates no appointment.
+  Otherwise it returns `readback_incomplete` with missing field names and
+  creates no appointment. `propose_appointment` returns a spoken `readback`
+  string and the structured `fields`. The agent says the string word for
+  word. After an incomplete confirmation it gives one fresh complete
+  Readback and asks for agreement again before retrying. After a second
+  incomplete confirmation of that proposal it invites the caller to try later.
   The readback counts as finished only when `response.done` reports status
   `completed` and one copy of that response's assistant speech contains every
-  returned readback field as its own value: caller name, callback number,
-  date, start time, end time, timezone, and purpose when the proposal
-  includes one. A field inside a longer word or number does not count.
+  returned field in spoken form. The check requires the full callback
+  digits, the date with weekday and any required year, both times with
+  AM/PM, Eastern Time or Eastern, and every word of the name and optional
+  purpose in order. A field inside a longer word or number does not count.
   The transcript is taken from that response's `response.output_audio_transcript`
   events and from the completed response payload. Those are two sources of
   that response. They are compared in memory and not written to the

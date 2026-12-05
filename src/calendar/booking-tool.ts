@@ -5,7 +5,7 @@ import {
   type AccessTokenProvider,
   type GoogleOAuthCredentials,
 } from "./auth.js";
-import type { AppointmentProposals, ProposeResult } from "./booking-proposal.js";
+import type { AppointmentProposals, IncompleteReadback, ProposeResult } from "./booking-proposal.js";
 import {
   createAppointmentBookingCall,
   type AppointmentBookingCall,
@@ -39,10 +39,9 @@ export interface BookingIds {
   readonly eventId: string;
 }
 
-export interface ConfirmResult {
+interface CalendarConfirmationResult {
   readonly status:
     | "booked"
-    | "readback_incomplete"
     | "unavailable"
     | "inconclusive"
     | "failed";
@@ -51,6 +50,8 @@ export interface ConfirmResult {
   readonly eventExists?: boolean;
   readonly message: string;
 }
+
+export type ConfirmResult = IncompleteReadback | CalendarConfirmationResult;
 
 /**
  * Bounded outcome for one durable operation after restart recovery.
@@ -240,7 +241,7 @@ export function createAppointmentBooking(
   };
 }
 
-function bookedResult(record: BookingRecord, callbackNumber: string): ConfirmResult {
+function bookedResult(record: BookingRecord, callbackNumber: string): CalendarConfirmationResult {
   return {
     status: "booked",
     operationId: record.operationId,
@@ -478,7 +479,7 @@ const UNCONFIRMED_MESSAGE =
 function inconclusiveResult(
   identities: { operationId: string; eventId: string },
   message: string,
-): ConfirmResult {
+): CalendarConfirmationResult {
   return {
     status: "inconclusive",
     operationId: identities.operationId,
