@@ -268,11 +268,10 @@ function uncovered(fields: SpokenFields): readonly ReadbackField[] {
 }
 
 /**
- * Keep one source's transcript at the ceiling. A fragment already inside
- * the retained text is not stored again when the extra copy would pass
- * the ceiling, so an equal done transcript of a long Readback still counts.
- * Any other fragment that would pass the ceiling leaves the response over
- * the limit and is not retained.
+ * Keep one source's transcript at the ceiling. A done transcript that only
+ * restates the retained text is not stored again when the extra copy would
+ * pass the ceiling, so that Readback still counts. Any other fragment that
+ * would pass the ceiling leaves the response over the limit and is not retained.
  */
 function retainTranscriptText(
   current: TranscriptAssembly,
@@ -292,7 +291,10 @@ function retainTranscriptText(
   if (merged.text.length <= READBACK_TRANSCRIPT_LIMIT) {
     return { assembly: merged, overLimit: false };
   }
-  if (current.text.includes(addition)) {
+  if (
+    current.text.includes(addition) ||
+    (options?.doneTranscript === true && isSmallEdit(current.text, addition))
+  ) {
     return { assembly: current, overLimit: false };
   }
   return { assembly: current, overLimit: true };
