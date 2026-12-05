@@ -155,7 +155,9 @@ function yearPattern(year: number, required: boolean): string {
   const teens = SMALL_NUMBERS.slice(10).join("|");
   const pair = `(?:[0-9]{2}|(?:${TENS_WORDS})(?:${WORD_SPACE}(?:${UNIT_WORDS}))?|${teens})`;
   const anyYear = `(?:[0-9]{4}|(?:${DIGITS.slice(1).join("|")}|[1-9])${WORD_SPACE}thousand|${pair}${WORD_SPACE}(?:${pair}|hundred|(?:oh|zero)${WORD_SPACE}(?:${DIGIT_WORDS.join("|")}|[0-9])))${FIELD_END}`;
-  return `(?:${yearPrefix}${expected}|(?!${yearPrefix}${anyYear}(?!${WORD_SPACE}${meridiemPattern("[ap]")})))`;
+  // "year 2027" and "and twenty twenty-seven" are still a different year.
+  const yearIntro = `${FIELD_SPACE}(?:[A-Za-z]+${WORD_SPACE}){0,4}`;
+  return `(?:${yearPrefix}${expected}|(?!${yearIntro}${anyYear}(?!${WORD_SPACE}${meridiemPattern("[ap]")})))`;
 }
 
 function meridiemPattern(half: string): string {

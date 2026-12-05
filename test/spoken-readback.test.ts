@@ -121,6 +121,18 @@ describe("spoken Readback", () => {
     expect(confirm(proposal.readback.replace("thirtieth", "thirty")).status).toBe("eligible");
   });
 
+  it.each([
+    "Friday, December fourth, year 2027, two PM to two thirty PM Eastern Time",
+    "Friday, December fourth, the year 2027, two PM to two thirty PM Eastern Time",
+    "Friday, December fourth in the year 2027, two PM to two thirty PM Eastern Time",
+    "Friday, December fourth and twenty twenty-seven, two PM to two thirty PM Eastern Time",
+  ])("does not confirm a current-year date spoken as %s", (transcript) => {
+    const { confirm } = startProposal();
+    expect(confirm(`Jordan Smith, callback number 555-123-4567, ${transcript}`)).toMatchObject({
+      status: "readback_incomplete", missingFields: ["date"],
+    });
+  });
+
   it.each(["two thirty PM to two PM", "two thirty P.M. to two P.M."])("rejects the reversed range %s", (range) => {
     const reversed = READBACK.replace("two PM to two thirty PM", range);
     expect(startProposal().confirm(reversed)).toMatchObject({
