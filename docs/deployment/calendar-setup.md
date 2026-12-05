@@ -148,8 +148,16 @@ On the host, credential and selection files live under
   purpose in order. A field inside a longer word or number does not count.
   The transcript is taken from that response's `response.output_audio_transcript`
   events and from the completed response payload. Those are two sources of
-  that response. They are compared in memory and not written to the
-  appointment ledger, operational evidence, or logs. Distinct fragments of
+  that response. Each source is retained only up to 2,000 characters.
+  Text that would put its source over that limit is refused before it is
+  retained. The response then covers no Readback field, and no further text
+  from it is retained. A fragment already inside the retained text is not
+  stored again when the extra copy would pass 2,000 characters, so an equal
+  done transcript of a spoken Readback still counts. They are compared in
+  memory and not written to the appointment ledger, operational evidence, or
+  logs. An Appointment proposal whose caller name or purpose would make the
+  spoken Readback longer than 2,000 characters is rejected and does not
+  replace the current proposal. Distinct fragments of
   one source are joined. A later fragment is appended unless it already
   contains the text held for that source, in which case the fragment is
   kept. A repeated fragment can extend a field that already ends where it
