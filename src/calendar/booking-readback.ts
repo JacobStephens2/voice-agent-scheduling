@@ -100,7 +100,7 @@ interface TranscriptAssembly {
 function mergeTranscript(
   current: TranscriptAssembly,
   addition: TranscriptAssembly,
-  options?: { readonly doneTranscript?: boolean },
+  options?: { readonly doneTranscript?: boolean; readonly skipSmallEdit?: boolean },
 ): TranscriptAssembly {
   if (!addition.text) {
     return current;
@@ -117,6 +117,7 @@ function mergeTranscript(
   if (
     current.text &&
     options?.doneTranscript === true &&
+    options.skipSmallEdit !== true &&
     isSmallEdit(current.text, addition.text)
   ) {
     const appended = appendTranscript(current, addition, copiesHeldText ? "copy" : "edit");
@@ -261,43 +262,86 @@ function transcriptPiece(text: string): TranscriptAssembly {
 interface HeldTranscript {
   readonly assembly: TranscriptAssembly;
   readonly overLimit: boolean;
+  /** Ceiling-sized small edit already compared for this source. */
+  readonly acceptedCeilingEdit?: string;
 }
 
 function uncovered(fields: SpokenFields): readonly ReadbackField[] {
   return fields.map(({ field }) => field);
 }
 
+function hold(
+  assembly: TranscriptAssembly,
+  overLimit: boolean,
+  acceptedCeilingEdit?: string,
+): HeldTranscript {
+  return acceptedCeilingEdit !== undefined
+    ? { assembly, overLimit, acceptedCeilingEdit }
+    : { assembly, overLimit };
+}
+
+/** Same contained-suffix gate mergeTranscript applies before measuring an edit. */
+function ceilingReplace(current: TranscriptAssembly, addition: string): boolean {
+  const containedCopy = containedDoneSuffix(current);
+  return Boolean(
+    containedCopy &&
+    addition.includes(containedCopy) &&
+    !addition.includes(current.text),
+  );
+}
+
 /**
  * Keep one source's transcript at the ceiling. A done transcript that only
  * restates the retained text is not stored again when the extra copy would
- * pass the ceiling, so that Readback still counts. Any other fragment that
- * would pass the ceiling leaves the response over the limit and is not retained.
+ * pass the ceiling, so that Readback still counts. A ceiling-sized small edit
+ * is compared once. Any other fragment that would pass the ceiling leaves the
+ * response over the limit and is not retained.
  */
 function retainTranscriptText(
-  current: TranscriptAssembly,
+  held: HeldTranscript,
   addition: string,
   options?: { readonly doneTranscript?: boolean },
 ): HeldTranscript {
+  const current = held.assembly;
   if (!addition) {
-    return { assembly: current, overLimit: false };
+    return hold(current, false, held.acceptedCeilingEdit);
   }
   if (
     addition.length > READBACK_TRANSCRIPT_LIMIT ||
     current.text.length > READBACK_TRANSCRIPT_LIMIT
   ) {
-    return { assembly: current, overLimit: true };
+    return hold(current, true);
   }
-  const merged = mergeTranscript(current, transcriptPiece(addition), options);
-  if (merged.text.length <= READBACK_TRANSCRIPT_LIMIT) {
-    return { assembly: merged, overLimit: false };
+  const ceiling = current.text.length + addition.length > READBACK_TRANSCRIPT_LIMIT;
+  const replace = ceilingReplace(current, addition);
+  if (ceiling && !replace && current.text.includes(addition)) {
+    return hold(current, false, held.acceptedCeilingEdit);
   }
   if (
-    current.text.includes(addition) ||
-    (options?.doneTranscript === true && isSmallEdit(current.text, addition))
+    options?.doneTranscript === true &&
+    held.acceptedCeilingEdit !== undefined &&
+    addition === held.acceptedCeilingEdit
   ) {
-    return { assembly: current, overLimit: false };
+    return hold(current, false, held.acceptedCeilingEdit);
   }
-  return { assembly: current, overLimit: true };
+  const merged = mergeTranscript(current, transcriptPiece(addition), {
+    doneTranscript: options?.doneTranscript,
+    skipSmallEdit: held.acceptedCeilingEdit !== undefined && ceiling,
+  });
+  if (merged.text.length <= READBACK_TRANSCRIPT_LIMIT) {
+    return hold(merged, false, held.acceptedCeilingEdit);
+  }
+  if (current.text.includes(addition)) {
+    return hold(current, false, held.acceptedCeilingEdit);
+  }
+  if (
+    options?.doneTranscript === true &&
+    held.acceptedCeilingEdit === undefined &&
+    isSmallEdit(current.text, addition)
+  ) {
+    return hold(current, false, addition);
+  }
+  return hold(current, true);
 }
 
 function rememberOutputTranscript(
@@ -317,9 +361,9 @@ function rememberOutputTranscript(
   if (existing?.overLimit) {
     return;
   }
-  let held = retainTranscriptText(existing?.assembly ?? transcriptPiece(""), delta);
+  let held = retainTranscriptText(existing ?? { assembly: transcriptPiece(""), overLimit: false }, delta);
   if (!held.overLimit) {
-    held = retainTranscriptText(held.assembly, doneTranscript, {
+    held = retainTranscriptText(held, doneTranscript, {
       doneTranscript: event.type === "response.output_audio_transcript.done",
     });
   }
@@ -352,7 +396,7 @@ function completedPayloadTranscript(response: unknown): HeldTranscript {
         continue;
       }
       const partTranscript = stringField((part as { transcript?: unknown }).transcript);
-      held = retainTranscriptText(held.assembly, partTranscript);
+      held = retainTranscriptText(held, partTranscript);
     }
   }
   return held;
