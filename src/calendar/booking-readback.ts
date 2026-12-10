@@ -83,7 +83,7 @@ const EMPTY_TRANSCRIPT: HeldTranscript = { text: "", repeatedJoins: [], overLimi
 function retainTranscriptFragment(
   held: HeldTranscript,
   fragment: string,
-  doneRestatement = false,
+  isDoneTranscript = false,
 ): HeldTranscript {
   if (held.overLimit || !fragment) {
     return held;
@@ -91,7 +91,7 @@ function retainTranscriptFragment(
   if (fragment.length > READBACK_TRANSCRIPT_LIMIT) {
     return { ...held, overLimit: true };
   }
-  if (doneRestatement && fragment === held.acceptedCeilingEdit) {
+  if (isDoneTranscript && fragment === held.acceptedCeilingEdit) {
     return held;
   }
 
@@ -106,14 +106,14 @@ function retainTranscriptFragment(
   }
 
   // A suffix replacement only needs the edit verdict if it would overflow.
-  const smallEdit =
+  const acceptAsSmallEdit =
     (!replacesSuffix || appendOverLimit) &&
-    doneRestatement &&
+    isDoneTranscript &&
     held.text.length > 0 &&
     (!appendOverLimit || held.acceptedCeilingEdit === undefined) &&
     isSmallEdit(held.text, fragment);
 
-  if (wholeTextOffset !== -1 && !smallEdit) {
+  if (wholeTextOffset !== -1 && !acceptAsSmallEdit) {
     return {
       ...held,
       text: fragment,
@@ -122,7 +122,7 @@ function retainTranscriptFragment(
     };
   }
   if (appendOverLimit) {
-    return smallEdit ? { ...held, acceptedCeilingEdit: fragment } : { ...held, overLimit: true };
+    return acceptAsSmallEdit ? { ...held, acceptedCeilingEdit: fragment } : { ...held, overLimit: true };
   }
 
   // Keep joins wholly within the retained prefix and mark any repeated boundary.
@@ -132,14 +132,14 @@ function retainTranscriptFragment(
   return {
     ...held,
     text: held.text.slice(0, prefixLength) + fragment,
-    repeatedJoins: replacesSuffix || smallEdit || copiesHeldText
+    repeatedJoins: replacesSuffix || acceptAsSmallEdit || copiesHeldText
       ? [...prefixJoins, {
           index: prefixLength,
           additionLength: fragment.length,
           kind: copiesHeldText && !replacesSuffix ? "copy" : "edit",
         }]
       : prefixJoins,
-    containmentSuffix: replacesSuffix || (smallEdit && wholeTextOffset !== -1) ? fragment : undefined,
+    containmentSuffix: replacesSuffix || (acceptAsSmallEdit && wholeTextOffset !== -1) ? fragment : undefined,
   };
 }
 
