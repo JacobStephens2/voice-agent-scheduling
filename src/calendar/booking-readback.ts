@@ -56,10 +56,7 @@ export function createBookingReadback(): {
         return uncovered(fields);
       }
       // Stream and payload are separate witnesses, never a concatenated utterance.
-      return missingReadbackFields(fields, [
-        streamed?.assembly ?? transcriptPiece(""),
-        payload.assembly,
-      ]);
+      return missingReadbackFields(fields, [streamed ?? EMPTY_TRANSCRIPT, payload]);
     },
     close() {
       closed = true;
@@ -72,140 +69,78 @@ function stringField(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-interface TranscriptAssembly {
-  readonly text: string;
-  readonly repeatedJoins: readonly RepeatedFragmentJoin[];
-  /**
-   * When `text` ends with a done transcript that already contains the
-   * streamed prefix, later fragments are compared to this suffix. The
-   * doubled text must not become the containment key.
-   */
+interface HeldTranscript extends TranscriptWitness {
+  readonly overLimit: boolean;
+  /** Appended done transcript containing the deltas, while it remains the suffix. */
   readonly containmentSuffix?: string;
+  /** Exact done restatement accepted without adding text at the ceiling. */
+  readonly acceptedCeilingEdit?: string;
 }
 
-/**
- * Join two fragments of one assistant transcript source. Append the later
- * fragment unless it already contains the text held for that source, in
- * which case keep the fragment. A fragment already contained in the held
- * text is still appended, and that join is recorded so a copied fragment
- * cannot mint a readback field. A done transcript that is a small edit of
- * the streamed deltas is appended even when one string contains the other,
- * and that join is recorded too. When that appended copy contains the
- * streamed text, a later fragment that contains the copy replaces it
- * instead of joining onto the doubled text. A done transcript that
- * continues the deltas, and distinct delta fragments, stay ordinary joins.
- * The streamed output-audio transcript and the completed response payload
- * are separate sources and must not be passed here together.
- */
-function mergeTranscript(
-  current: TranscriptAssembly,
-  addition: TranscriptAssembly,
-  options?: { readonly doneTranscript?: boolean; readonly skipSmallEdit?: boolean },
-): TranscriptAssembly {
-  if (!addition.text) {
-    return current;
+const EMPTY_TRANSCRIPT: HeldTranscript = { text: "", repeatedJoins: [], overLimit: false };
+
+/** Retain one fragment with its join provenance and remember any refused overflow. */
+function retainTranscriptFragment(
+  held: HeldTranscript,
+  fragment: string,
+  isDoneTranscript = false,
+): HeldTranscript {
+  if (held.overLimit || !fragment) {
+    return held;
   }
-  const containedCopy = containedDoneSuffix(current);
-  if (
-    containedCopy &&
-    addition.text.includes(containedCopy) &&
-    !addition.text.includes(current.text)
-  ) {
-    return replaceContainedDoneSuffix(current, addition, containedCopy);
+  if (fragment.length > READBACK_TRANSCRIPT_LIMIT) {
+    return { ...held, overLimit: true };
   }
-  const copiesHeldText = current.text.includes(addition.text);
-  if (
-    current.text &&
-    options?.doneTranscript === true &&
-    options.skipSmallEdit !== true &&
-    isSmallEdit(current.text, addition.text)
-  ) {
-    const appended = appendTranscript(current, addition, copiesHeldText ? "copy" : "edit");
-    if (addition.text.includes(current.text)) {
-      return { ...appended, containmentSuffix: addition.text };
-    }
-    return appended;
+  if (isDoneTranscript && fragment === held.acceptedCeilingEdit) {
+    return held;
   }
-  if (addition.text.includes(current.text)) {
-    if (!current.text) {
-      return addition;
-    }
-    const offset = addition.text.indexOf(current.text);
+
+  const suffix = held.containmentSuffix;
+  const wholeTextOffset = fragment.indexOf(held.text);
+  const replacesSuffix = suffix !== undefined && wholeTextOffset === -1 && fragment.includes(suffix);
+  const prefixLength = replacesSuffix ? held.text.length - suffix.length : held.text.length;
+  const appendOverLimit = prefixLength + fragment.length > READBACK_TRANSCRIPT_LIMIT;
+  const copiesHeldText = held.text.includes(fragment);
+  if (appendOverLimit && copiesHeldText) {
+    return held;
+  }
+
+  // A suffix replacement only needs the edit verdict if it would overflow.
+  const acceptAsSmallEdit =
+    (!replacesSuffix || appendOverLimit) &&
+    isDoneTranscript &&
+    held.text.length > 0 &&
+    (!appendOverLimit || held.acceptedCeilingEdit === undefined) &&
+    isSmallEdit(held.text, fragment);
+
+  if (wholeTextOffset !== -1 && !acceptAsSmallEdit) {
     return {
-      text: addition.text,
-      repeatedJoins: [
-        ...addition.repeatedJoins,
-        ...current.repeatedJoins.map((join) => ({
-          ...join,
-          index: join.index + offset,
-        })),
-      ],
+      ...held,
+      text: fragment,
+      repeatedJoins: held.repeatedJoins.map((join) => ({ ...join, index: join.index + wholeTextOffset })),
+      containmentSuffix: undefined,
     };
   }
-  return appendTranscript(current, addition, copiesHeldText ? "copy" : undefined);
-}
+  if (appendOverLimit) {
+    return acceptAsSmallEdit ? { ...held, acceptedCeilingEdit: fragment } : { ...held, overLimit: true };
+  }
 
-function appendTranscript(
-  current: TranscriptAssembly,
-  addition: TranscriptAssembly,
-  kind?: RepeatedFragmentJoin["kind"],
-): TranscriptAssembly {
-  const shift = current.text.length;
-  const shifted = addition.repeatedJoins.map((join) => ({
-    ...join,
-    index: join.index + shift,
-  }));
+  // Keep joins wholly within the retained prefix and mark any repeated boundary.
+  const prefixJoins = replacesSuffix
+    ? held.repeatedJoins.filter((join) => join.index + join.additionLength <= prefixLength)
+    : held.repeatedJoins;
   return {
-    text: current.text + addition.text,
-    repeatedJoins: kind
-      ? [
-          ...current.repeatedJoins,
-          { index: shift, additionLength: addition.text.length, kind },
-          ...shifted,
-        ]
-      : [...current.repeatedJoins, ...shifted],
+    ...held,
+    text: held.text.slice(0, prefixLength) + fragment,
+    repeatedJoins: replacesSuffix || acceptAsSmallEdit || copiesHeldText
+      ? [...prefixJoins, {
+          index: prefixLength,
+          additionLength: fragment.length,
+          kind: copiesHeldText && !replacesSuffix ? "copy" : "edit",
+        }]
+      : prefixJoins,
+    containmentSuffix: replacesSuffix || (acceptAsSmallEdit && wholeTextOffset !== -1) ? fragment : undefined,
   };
-}
-
-/**
- * The doubled text ends with the done transcript. Return that copy only
- * while it is still the suffix the next fragment would join onto.
- */
-function containedDoneSuffix(current: TranscriptAssembly): string | undefined {
-  const suffix = current.containmentSuffix;
-  if (!suffix || !current.text.endsWith(suffix)) {
-    return undefined;
-  }
-  return suffix;
-}
-
-/**
- * Drop the appended done transcript and keep the streamed prefix beside
- * the later fragment. The boundary stays a repeated-fragment join, so the
- * copy seam cannot mint a field, and a field that was valid only on the
- * streamed prefix still has its original boundary.
- */
-function replaceContainedDoneSuffix(
-  current: TranscriptAssembly,
-  addition: TranscriptAssembly,
-  suffix: string,
-): TranscriptAssembly {
-  const prefixLength = current.text.length - suffix.length;
-  if (prefixLength <= 0) {
-    return addition;
-  }
-  const prefixJoins = current.repeatedJoins.filter(
-    (join) =>
-      join.index >= 0 &&
-      join.additionLength > 0 &&
-      join.index + join.additionLength <= prefixLength,
-  );
-  const appended = appendTranscript(
-    { text: current.text.slice(0, prefixLength), repeatedJoins: prefixJoins },
-    addition,
-    "edit",
-  );
-  return { ...appended, containmentSuffix: addition.text };
 }
 
 /**
@@ -255,93 +190,8 @@ function editDistanceAtMost(
   return (previous[right.length] ?? budget + 1) <= budget;
 }
 
-function transcriptPiece(text: string): TranscriptAssembly {
-  return { text, repeatedJoins: [] };
-}
-
-interface HeldTranscript {
-  readonly assembly: TranscriptAssembly;
-  readonly overLimit: boolean;
-  /** Ceiling-sized small edit already compared for this source. */
-  readonly acceptedCeilingEdit?: string;
-}
-
 function uncovered(fields: SpokenFields): readonly ReadbackField[] {
   return fields.map(({ field }) => field);
-}
-
-function hold(
-  assembly: TranscriptAssembly,
-  overLimit: boolean,
-  acceptedCeilingEdit?: string,
-): HeldTranscript {
-  return acceptedCeilingEdit !== undefined
-    ? { assembly, overLimit, acceptedCeilingEdit }
-    : { assembly, overLimit };
-}
-
-/** Same contained-suffix gate mergeTranscript applies before measuring an edit. */
-function ceilingReplace(current: TranscriptAssembly, addition: string): boolean {
-  const containedCopy = containedDoneSuffix(current);
-  return Boolean(
-    containedCopy &&
-    addition.includes(containedCopy) &&
-    !addition.includes(current.text),
-  );
-}
-
-/**
- * Keep one source's transcript at the ceiling. A done transcript that only
- * restates the retained text is not stored again when the extra copy would
- * pass the ceiling, so that Readback still counts. A ceiling-sized small edit
- * is compared once. Any other fragment that would pass the ceiling leaves the
- * response over the limit and is not retained.
- */
-function retainTranscriptText(
-  held: HeldTranscript,
-  addition: string,
-  options?: { readonly doneTranscript?: boolean },
-): HeldTranscript {
-  const current = held.assembly;
-  if (!addition) {
-    return hold(current, false, held.acceptedCeilingEdit);
-  }
-  if (
-    addition.length > READBACK_TRANSCRIPT_LIMIT ||
-    current.text.length > READBACK_TRANSCRIPT_LIMIT
-  ) {
-    return hold(current, true);
-  }
-  const ceiling = current.text.length + addition.length > READBACK_TRANSCRIPT_LIMIT;
-  const replace = ceilingReplace(current, addition);
-  if (ceiling && !replace && current.text.includes(addition)) {
-    return hold(current, false, held.acceptedCeilingEdit);
-  }
-  if (
-    options?.doneTranscript === true &&
-    held.acceptedCeilingEdit !== undefined &&
-    addition === held.acceptedCeilingEdit
-  ) {
-    return hold(current, false, held.acceptedCeilingEdit);
-  }
-  const merged = mergeTranscript(current, transcriptPiece(addition), {
-    doneTranscript: options?.doneTranscript,
-    skipSmallEdit: held.acceptedCeilingEdit !== undefined && ceiling,
-  });
-  if (merged.text.length <= READBACK_TRANSCRIPT_LIMIT) {
-    return hold(merged, false, held.acceptedCeilingEdit);
-  }
-  if (current.text.includes(addition)) {
-    return hold(current, false, held.acceptedCeilingEdit);
-  }
-  if (
-    options?.doneTranscript === true &&
-    held.acceptedCeilingEdit === undefined &&
-    isSmallEdit(current.text, addition)
-  ) {
-    return hold(current, false, addition);
-  }
-  return hold(current, true);
 }
 
 function rememberOutputTranscript(
@@ -357,34 +207,26 @@ function rememberOutputTranscript(
   if (!delta && !doneTranscript) {
     return;
   }
-  const existing = transcripts.get(responseId);
-  if (existing?.overLimit) {
-    return;
-  }
-  let held = retainTranscriptText(existing ?? { assembly: transcriptPiece(""), overLimit: false }, delta);
-  if (!held.overLimit) {
-    held = retainTranscriptText(held, doneTranscript, {
-      doneTranscript: event.type === "response.output_audio_transcript.done",
-    });
-  }
-  if (!held.assembly.text && !held.overLimit) {
-    return;
-  }
-  transcripts.set(responseId, held);
+  const withDelta = retainTranscriptFragment(transcripts.get(responseId) ?? EMPTY_TRANSCRIPT, delta);
+  const withTranscript = retainTranscriptFragment(
+    withDelta,
+    doneTranscript,
+    event.type === "response.output_audio_transcript.done",
+  );
+  transcripts.set(responseId, withTranscript);
 }
 
 function completedPayloadTranscript(response: unknown): HeldTranscript {
-  const empty = { assembly: transcriptPiece(""), overLimit: false };
   if (!response || typeof response !== "object") {
-    return empty;
+    return EMPTY_TRANSCRIPT;
   }
   const output = (response as { output?: unknown }).output;
   if (!Array.isArray(output)) {
-    return empty;
+    return EMPTY_TRANSCRIPT;
   }
-  let held = empty;
+  let held = EMPTY_TRANSCRIPT;
   for (const item of output) {
-    if (held.overLimit || !item || typeof item !== "object") {
+    if (!item || typeof item !== "object") {
       continue;
     }
     const content = (item as { content?: unknown }).content;
@@ -392,11 +234,14 @@ function completedPayloadTranscript(response: unknown): HeldTranscript {
       continue;
     }
     for (const part of content) {
-      if (held.overLimit || !part || typeof part !== "object") {
+      if (!part || typeof part !== "object") {
         continue;
       }
       const partTranscript = stringField((part as { transcript?: unknown }).transcript);
-      held = retainTranscriptText(held, partTranscript);
+      held = retainTranscriptFragment(held, partTranscript);
+      if (held.overLimit) {
+        return held;
+      }
     }
   }
   return held;
