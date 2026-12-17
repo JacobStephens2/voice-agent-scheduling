@@ -1,17 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { createReadbackVerifier } from "./helpers.js";
+import { createReadbackWithTarget, READBACK_FIELDS } from "./helpers.js";
 
-const PROPOSAL: AppointmentProposal = {
-  proposalId: "proposal-1",
-  callId: "call-1",
-  callerName: "Ada",
-  callbackNumber: "+15551239876",
-  date: "2026-09-11",
-  startTime: "10:00",
-  endTime: "10:30",
-  timezone: "America/New_York",
-};
 const READBACK_TAIL = ", callback +15551239876, Friday, September eleventh 10:00 AM to 10:30 AM Eastern Time.";
 
 describe("Readback field boundaries", () => {
@@ -28,13 +17,15 @@ describe("Readback field boundaries", () => {
     ["unassigned default-ignorable code point", "Ada\u2065m Smith"],
     ["supplementary-plane unassigned default-ignorable code point", "Ada\u{E0002}m Smith"],
   ])("rejects a name continued through %s", (_label, transcriptName) => {
-    const readback = createReadbackVerifier();
-    expect(readback.observe({
+    const readback = createReadbackWithTarget({ ...READBACK_FIELDS, callerName: "Ada" });
+    const handle = readback.openObservation();
+    handle.observe({
       type: "response.done",
       response: {
         status: "completed",
         output: [{ content: [{ transcript: `${transcriptName}${READBACK_TAIL}` }] }],
       },
-    }, PROPOSAL)).toBe(false);
+    });
+    expect(readback.missingFields()).toEqual(["callerName"]);
   });
 });

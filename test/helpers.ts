@@ -8,9 +8,7 @@ import type { CallLifecycleManager } from "../src/lifecycle.js";
 import type { BookingTool } from "../src/session.js";
 import type { FakeRealtimeSocket } from "./fake-socket.js";
 import type { AppointmentBookingCall, BookingToolResult } from "../src/calendar/booking-tool.js";
-import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { createBookingReadback } from "../src/calendar/booking-readback.js";
-import { prepareSpokenReadback } from "../src/calendar/spoken-readback.js";
+import { createBookingReadback, type ReadbackFields } from "../src/calendar/booking-readback.js";
 
 export const WEBHOOK_SECRET = "whsec_dGVzdHNlY3JldGZvcnNpZ25pbmd3ZWI=";
 export const REQUIRED_MODEL = "grok-voice-3.0";
@@ -264,16 +262,22 @@ export function completeReadback(
   }
 }
 
-export function createReadbackVerifier() {
+export const READBACK_FIELDS: ReadbackFields = {
+  callerName: "Ada Lovelace",
+  callbackNumber: "+15551239876",
+  date: "2026-09-11",
+  startTime: "10:00",
+  endTime: "10:30",
+  timezone: "America/New_York",
+};
+
+export const READBACK_REFERENCE_TIME = new Date("2026-09-07T18:00:00Z");
+
+export function createReadbackWithTarget(fields = READBACK_FIELDS) {
   const readback = createBookingReadback();
-  const referenceTime = new Date("2026-09-07T18:00:00Z");
-  return {
-    observe(event: Readonly<Record<string, unknown>>, proposal?: AppointmentProposal): boolean {
-      const fields = proposal && prepareSpokenReadback(proposal, referenceTime).fields;
-      return readback.observe(event, fields)?.length === 0;
-    },
-    close: readback.close,
-  };
+  const installed = readback.installTarget(fields, READBACK_REFERENCE_TIME);
+  if (installed.status === "invalid") throw new Error(installed.message);
+  return readback;
 }
 
 

@@ -1,36 +1,23 @@
 import { describe, expect, it } from "vitest";
-import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { createBookingReadback } from "../src/calendar/booking-readback.js";
-import { prepareSpokenReadback } from "../src/calendar/spoken-readback.js";
-
-const PROPOSAL: AppointmentProposal = {
-  proposalId: "proposal-1",
-  callId: "call-1",
-  callerName: "Ada Lovelace",
-  callbackNumber: "+15551239876",
-  date: "2026-09-11",
-  startTime: "10:00",
-  endTime: "10:30",
-  timezone: "America/New_York",
-};
+import { createReadbackWithTarget, READBACK_FIELDS } from "./helpers.js";
 
 const SPOKEN =
   "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
 
 function observeCopies(count: number, transcript: string): number {
-  const readback = createBookingReadback();
-  readback.observe({
+  const handle = createReadbackWithTarget().openObservation();
+  handle.observe({
     type: "response.output_audio_transcript.delta",
     response_id: "ceiling",
     delta: "x".repeat(2000),
-  }, undefined);
+  });
   const started = performance.now();
   for (let index = 0; index < count; index += 1) {
-    readback.observe({
+    handle.observe({
       type: "response.output_audio_transcript.done",
       response_id: "ceiling",
       transcript,
-    }, undefined);
+    });
   }
   return performance.now() - started;
 }
@@ -49,11 +36,8 @@ describe("Readback ceiling restatement", () => {
     },
   ])("$scenario", ({ distinctEdit, missing }) => {
     const purpose = "Website review";
-    const fields = prepareSpokenReadback(
-      { ...PROPOSAL, purpose },
-      new Date("2026-09-07T18:00:00Z"),
-    ).fields;
-    const readback = createBookingReadback();
+    const readback = createReadbackWithTarget({ ...READBACK_FIELDS, purpose });
+    const handle = readback.openObservation();
     const delta = `${SPOKEN} `.padEnd(950, "x");
     const suffix = `!${delta}`;
     // The first done event fits beside the delta. Each revision keeps that
@@ -64,22 +48,23 @@ describe("Readback ceiling restatement", () => {
       response_id: "suffix",
       transcript,
     });
-    readback.observe({
+    handle.observe({
       type: "response.output_audio_transcript.delta", response_id: "suffix", delta,
-    }, fields);
-    readback.observe(doneEvent(suffix), fields);
-    readback.observe(doneEvent(`${revisedPrefix}${suffix}`), fields);
+    });
+    handle.observe(doneEvent(suffix));
+    handle.observe(doneEvent(`${revisedPrefix}${suffix}`));
     if (distinctEdit) {
-      readback.observe(doneEvent(`${revisedPrefix}!${suffix}`), fields);
+      handle.observe(doneEvent(`${revisedPrefix}!${suffix}`));
     }
-    expect(readback.observe({
+    handle.observe({
       type: "response.done",
       response: {
         id: "suffix",
         status: "completed",
         output: distinctEdit ? [{ content: [{ transcript: `${SPOKEN}. ${purpose}.` }] }] : [],
       },
-    }, fields)).toEqual(missing);
+    });
+    expect(readback.missingFields()).toEqual(missing);
   });
 
   it("does not repeat edit-distance work for done transcripts that only restate the ceiling", () => {
@@ -99,48 +84,49 @@ describe("Readback ceiling restatement", () => {
     const distinctOnce = observeCopies(1, distinct(0));
     const distinctStarted = performance.now();
     {
-      const readback = createBookingReadback();
+      const handle = createReadbackWithTarget().openObservation();
       const seeded = "x".repeat(2000);
-      readback.observe({
+      handle.observe({
         type: "response.output_audio_transcript.delta",
         response_id: "ceiling",
         delta: seeded,
-      }, undefined);
+      });
       for (let index = 0; index < 12; index += 1) {
-        readback.observe({
+        handle.observe({
           type: "response.output_audio_transcript.done",
           response_id: "ceiling",
           transcript: distinct(index),
-        }, undefined);
+        });
       }
     }
     const distinctMany = performance.now() - distinctStarted;
     expect(distinctMany).toBeLessThan(distinctOnce * 3 + 40);
 
     const transcript = `${SPOKEN}${"x".repeat(1500 - SPOKEN.length)}`;
-    const readback = createBookingReadback();
-    const fields = prepareSpokenReadback(PROPOSAL, new Date("2026-09-07T18:00:00Z")).fields;
-    readback.observe({
+    const readback = createReadbackWithTarget();
+    const handle = readback.openObservation();
+    handle.observe({
       type: "response.output_audio_transcript.delta",
       response_id: "long",
       delta: transcript,
-    }, fields);
+    });
     const sameEdit = `${transcript.slice(0, -1)}y`;
-    readback.observe({
+    handle.observe({
       type: "response.output_audio_transcript.done",
       response_id: "long",
       transcript: sameEdit,
-    }, fields);
+    });
     for (let index = 0; index < 11; index += 1) {
-      readback.observe({
+      handle.observe({
         type: "response.output_audio_transcript.done",
         response_id: "long",
         transcript: sameEdit,
-      }, fields);
+      });
     }
-    expect(readback.observe({
+    handle.observe({
       type: "response.done",
       response: { id: "long", status: "completed" },
-    }, fields)).toEqual([]);
+    });
+    expect(readback.missingFields()).toEqual([]);
   });
 });

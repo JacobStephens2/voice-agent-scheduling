@@ -1,28 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { createBookingReadback } from "../src/calendar/booking-readback.js";
-import { prepareSpokenReadback } from "../src/calendar/spoken-readback.js";
-
-const PROPOSAL: AppointmentProposal = {
-  proposalId: "proposal-1",
-  callId: "call-1",
-  callerName: "Ada Lovelace",
-  callbackNumber: "+15551239876",
-  date: "2026-09-11",
-  startTime: "10:00",
-  endTime: "10:30",
-  timezone: "America/New_York",
-};
+import { createReadbackWithTarget } from "./helpers.js";
 
 const TEXT =
   "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
 
 function covers(events: Record<string, unknown>[]): boolean {
-  const readback = createBookingReadback();
-  const fields = prepareSpokenReadback(PROPOSAL, new Date("2026-09-07T18:00:00Z")).fields;
-  let missing: readonly string[] | undefined;
-  for (const event of events) missing = readback.observe(event, fields);
-  return missing?.length === 0;
+  const readback = createReadbackWithTarget();
+  const handle = readback.openObservation();
+  for (const event of events) handle.observe(event);
+  return readback.missingFields()?.length === 0;
 }
 
 describe("under-limit done transcript", () => {
