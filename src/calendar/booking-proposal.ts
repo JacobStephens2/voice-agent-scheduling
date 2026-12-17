@@ -2,22 +2,15 @@ import { randomBytes } from "node:crypto";
 import { extractE164, isE164 } from "../phone.js";
 import {
   createBookingReadback,
-  READBACK_TRANSCRIPT_LIMIT,
+  type ReadbackFields,
+  type ReadbackField,
   type ReadbackHandle,
 } from "./booking-readback.js";
 import { prepareBookingDay, SCHEDULING_TIMEZONE } from "./policy.js";
-import { prepareSpokenReadback, type ReadbackField } from "./spoken-readback.js";
 
-export interface AppointmentProposal {
+export interface AppointmentProposal extends ReadbackFields {
   readonly proposalId: string;
   readonly callId: string;
-  readonly callerName: string;
-  readonly callbackNumber: string;
-  readonly date: string;
-  readonly startTime: string;
-  readonly endTime: string;
-  readonly timezone: typeof SCHEDULING_TIMEZONE;
-  readonly purpose?: string;
 }
 
 export type ProposeResult =
@@ -25,7 +18,7 @@ export type ProposeResult =
       readonly status: "proposed";
       readonly proposalId: string;
       readonly readback: string;
-      readonly fields: Omit<AppointmentProposal, "proposalId" | "callId">;
+      readonly fields: ReadbackFields;
       readonly message: string;
     }
   | { readonly status: "invalid"; readonly message: string };
@@ -59,11 +52,14 @@ export function createAppointmentProposals(options: {
   readonly referenceTime?: Date;
   readonly now: () => Date;
 }): AppointmentProposals {
-  let current: {
-    proposal: AppointmentProposal;
-    fields: ReturnType<typeof prepareSpokenReadback>["fields"];
-    missingFields: readonly ReadbackField[];
-  } | undefined;
+  const readback = createBookingReadback();
+  let current: AppointmentProposal | undefined;
+
+  function clear() {
+    current = undefined;
+    readback.clearTarget();
+  }
+
   return {
     propose(args) {
       const referenceTime = options.referenceTime ?? options.now();
@@ -71,91 +67,63 @@ export function createAppointmentProposals(options: {
       if ("status" in validated) {
         return validated;
       }
-      if (callerSpeechExceedsReadback(validated)) {
-        return readbackTooLong();
-      }
-      const prepared = prepareSpokenReadback(validated, referenceTime);
-      if (prepared.sentence.length > READBACK_TRANSCRIPT_LIMIT) {
-        return readbackTooLong();
-      }
-      const { sentence, fields } = prepared;
-      current = { proposal: validated, fields, missingFields: fields.map(({ field }) => field) };
       const { proposalId, callId: _callId, ...proposalFields } = validated;
+      const installed = readback.installTarget(proposalFields, referenceTime);
+      if (installed.status === "invalid") {
+        return installed;
+      }
+      current = validated;
       return {
         status: "proposed",
         proposalId,
-        readback: sentence,
+        readback: installed.sentence,
         fields: proposalFields,
         message: "Say the readback word for word. Wait for explicit agreement before confirming.",
       };
     },
-    openReadback() {
-      const readback = createBookingReadback();
-      return {
-        observe(event) {
-          const missingFields = readback.observe(event, current?.fields);
-          if (current?.missingFields.length && missingFields) {
-            current.missingFields = missingFields;
-          }
-        },
-        close() {
-          readback.close();
-        },
-      };
-    },
+    openReadback: readback.openObservation,
     checkConfirmation(args) {
       if (!current) {
         return incompleteReadback("There is no current appointment proposal on this call to confirm.");
       }
+      const missingFields = readback.missingFields();
       if (args.confirmed !== true) {
         return incompleteReadback(
           "Do not create the appointment. Unclear assent, background speech, or a refusal is not confirmation.",
-          current.missingFields,
+          missingFields,
         );
       }
-      if (typeof args.proposalId !== "string" || args.proposalId !== current.proposal.proposalId) {
+      if (typeof args.proposalId !== "string" || args.proposalId !== current.proposalId) {
         return incompleteReadback(
           "That confirmation does not match the current proposal on this call. Finish a fresh complete readback first.",
-          current.missingFields,
+          missingFields,
         );
       }
-      if (current.missingFields.length > 0) {
+      if (missingFields?.length !== 0) {
         return incompleteReadback(
           "The readback is not finished. Complete the full readback without interruption before confirming. Do not create the appointment.",
-          current.missingFields,
+          missingFields,
         );
       }
-      return { status: "eligible", proposal: { ...current.proposal } };
+      return { status: "eligible", proposal: { ...current } };
     },
     currentForInsert(captured) {
       if (
         captured.callId !== options.callId ||
-        current?.proposal.proposalId !== captured.proposalId ||
-        current.missingFields.length > 0
+        current?.proposalId !== captured.proposalId ||
+        readback.missingFields()?.length !== 0
       ) {
         return undefined;
       }
-      return { ...current.proposal };
+      return { ...current };
     },
     discard(captured) {
-      if (captured.callId === options.callId && current?.proposal.proposalId === captured.proposalId) {
-        current = undefined;
+      if (captured.callId === options.callId && current?.proposalId === captured.proposalId) {
+        clear();
       }
     },
-    clear() {
-      current = undefined;
-    },
+    clear,
   };
-}
-
-/** Reject before building field patterns when the name or purpose cannot fit. */
-function callerSpeechExceedsReadback(proposal: AppointmentProposal): boolean {
-  const purposeLength = proposal.purpose?.length ?? 0;
-  return (
-    proposal.callerName.length > READBACK_TRANSCRIPT_LIMIT ||
-    purposeLength > READBACK_TRANSCRIPT_LIMIT ||
-    proposal.callerName.length + purposeLength > READBACK_TRANSCRIPT_LIMIT
-  );
 }
 
 function asString(value: unknown): string | undefined {
@@ -164,12 +132,6 @@ function asString(value: unknown): string | undefined {
 
 function invalid(message: string): Extract<ProposeResult, { status: "invalid" }> {
   return { status: "invalid", message };
-}
-
-function readbackTooLong(): Extract<ProposeResult, { status: "invalid" }> {
-  return invalid(
-    `That name or purpose would make the readback longer than ${READBACK_TRANSCRIPT_LIMIT} characters. Ask for a shorter name or purpose.`,
-  );
 }
 
 function validateProposal(

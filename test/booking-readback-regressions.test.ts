@@ -1,24 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AppointmentProposal } from "../src/calendar/booking-proposal.js";
-import { assistantResponseEvents, createReadbackVerifier } from "./helpers.js";
-
-const PROPOSAL: AppointmentProposal = {
-  proposalId: "proposal-1",
-  callId: "call-1",
-  callerName: "Ada Lovelace",
-  callbackNumber: "+15551239876",
-  date: "2026-09-11",
-  startTime: "10:00",
-  endTime: "10:30",
-  timezone: "America/New_York",
-};
-
-function verify(events: readonly Record<string, unknown>[], proposal: AppointmentProposal): boolean {
-  const readback = createReadbackVerifier();
-  const decisions = events.map((event) => readback.observe(event, proposal));
-  expect(decisions.slice(0, -1).every((decision) => decision === false)).toBe(true);
-  return decisions.at(-1) ?? false;
-}
+import { assistantResponseEvents, coversReadback, READBACK_FIELDS } from "./helpers.js";
 
 describe("Readback transcript regressions", () => {
   it("does not finish a readback when a required field exists only at the delta/payload splice", () => {
@@ -31,7 +12,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: spoken,
       payloadTranscript: spoken,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when the done transcript repeats the deltas and the start time exists only at that join", () => {
@@ -44,7 +25,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: spoken,
       transcriptDone: spoken,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when a small edit of the streamed deltas forms the callback number only at that join", () => {
@@ -64,7 +45,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: deltas,
       transcriptDone: doneTranscript,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("finishes a readback when a small edit of the streamed deltas still contains every returned field", () => {
@@ -87,7 +68,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: deltas,
       transcriptDone: doneTranscript,
     }));
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 
   it("finishes a readback when a done transcript continues the streamed deltas and the start time is formed at that join", () => {
@@ -107,7 +88,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: deltas,
       transcriptDone: doneTranscript,
     }));
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 
   it("does not finish a readback when near-copies of the two transcript sources form a field only at the join", () => {
@@ -124,7 +105,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: streamed,
       payloadTranscript: payload,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when a contained transcript source cuts a field out of a longer number", () => {
@@ -140,7 +121,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: contained,
       payloadTranscript: containing,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when the streamed transcript contains the payload and the cut opens the start time", () => {
@@ -153,7 +134,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: `1${contained}`,
       payloadTranscript: contained,
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when a required field is split across the two transcript sources", () => {
@@ -164,7 +145,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: "Ada Lovelace, callback +15551239876, Friday, September eleventh 10:",
       payloadTranscript: "00 AM to 10:30 AM Eastern Time.",
     }));
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when no single copy of the speech contains every returned field", () => {
@@ -196,7 +177,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: streamed,
       payloadTranscript: payload,
     }));
-    expect(verify(events, { ...PROPOSAL, purpose: "Website review" })).toBe(false);
+    expect(coversReadback(events, { ...READBACK_FIELDS, purpose: "Website review" })).toBe(false);
   });
 
   it("finishes a readback when each near-copy of the speech contains every returned field", () => {
@@ -209,7 +190,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: `${readback}.`,
       payloadTranscript: `${readback}!`,
     }));
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 
   it("finishes a readback when distinct fragments of the streamed transcript together contain each field", () => {
@@ -234,7 +215,7 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 
   it("does not finish a readback when a repeated fragment is the only thing that keeps the name inside a longer word", () => {
@@ -265,7 +246,7 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, { ...PROPOSAL, callerName: "Ada" })).toBe(false);
+    expect(coversReadback(events, { ...READBACK_FIELDS, callerName: "Ada" })).toBe(false);
   });
 
   it("does not finish a readback when a repeated fragment forms the start time only at the join", () => {
@@ -298,7 +279,7 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when a repeated fragment's leading edge opens a start time glued inside a longer number", () => {
@@ -332,7 +313,7 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not finish a readback when a copied fragment cuts a longer word at its trailing edge", () => {
@@ -343,7 +324,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: deltas,
       transcriptDone: copied,
     });
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("does not form a name by extending the trailing edge of an exact copy", () => {
@@ -354,7 +335,7 @@ describe("Readback transcript regressions", () => {
       copy,
       " Lovelace.",
     ].map((delta) => ({ type: "response.output_audio_transcript.delta", response_id: responseId, delta }));
-    expect(verify([...deltas, ...assistantResponseEvents({ responseId })], PROPOSAL)).toBe(false);
+    expect(coversReadback([...deltas, ...assistantResponseEvents({ responseId })])).toBe(false);
   });
 
   it("finishes a readback when a one-code-point prefix makes the done transcript a small edit that still contains the deltas", () => {
@@ -368,7 +349,7 @@ describe("Readback transcript regressions", () => {
       transcriptDelta: deltas,
       transcriptDone: doneTranscript,
     }));
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 
   it("does not finish a readback when a later copy of a contained done transcript forms the start time only at that boundary", () => {
@@ -411,7 +392,7 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, PROPOSAL)).toBe(false);
+    expect(coversReadback(events)).toBe(false);
   });
 
   it("finishes a readback when a repeated one-character fragment completes the start time", () => {
@@ -440,6 +421,6 @@ describe("Readback transcript regressions", () => {
         status: "completed",
       },
     });
-    expect(verify(events, PROPOSAL)).toBe(true);
+    expect(coversReadback(events)).toBe(true);
   });
 });
