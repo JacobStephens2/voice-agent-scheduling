@@ -333,7 +333,7 @@ function missingReadbackFields(
 function uncontainedSources(sources: readonly TranscriptWitness[]): TranscriptWitness[] {
   let kept: TranscriptWitness[] = [];
   for (const source of sources) {
-    if (source.text.length === 0) {
+    if (source.text.trim().length === 0) {
       continue;
     }
     if (kept.some((existing) => existing.text.includes(source.text))) {

@@ -3,6 +3,7 @@ import { createBookingReadback } from "../src/calendar/booking-readback.js";
 import { assistantResponseEvents, createReadbackWithTarget, READBACK_FIELDS, READBACK_REFERENCE_TIME } from "./helpers.js";
 
 const TEXT = "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
+const TEXT_WITHOUT_NAME = TEXT.replace("Ada Lovelace, ", "");
 const ALL_FIELDS = ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"];
 
 function delta(responseId: unknown, text: unknown): Record<string, unknown> {
@@ -159,13 +160,16 @@ describe("Booking confirmation Readback", () => {
     expect(readback.missingFields()).toEqual(ALL_FIELDS);
   });
 
-  it("preserves partial diagnostics through empty and cancelled completions", () => {
+  it("preserves partial diagnostics through empty, whitespace-only and cancelled completions", () => {
     const readback = createReadbackWithTarget();
     const handle = readback.openObservation();
-    handle.observe(payload(TEXT.replace("Ada Lovelace, ", "")));
+    handle.observe(payload(TEXT_WITHOUT_NAME));
     expect(readback.missingFields()).toEqual(["callerName"]);
 
     handle.observe(done("empty"));
+    expect(readback.missingFields()).toEqual(["callerName"]);
+
+    handle.observe(payload(" \t\n"));
     expect(readback.missingFields()).toEqual(["callerName"]);
 
     handle.observe(delta("cancelled", TEXT));
@@ -241,6 +245,8 @@ describe("Booking confirmation Readback", () => {
     expect(readback.missingFields()).toEqual([]);
 
     readback.installTarget(READBACK_FIELDS, READBACK_REFERENCE_TIME);
+    handle.observe(payload(TEXT_WITHOUT_NAME));
+    expect(readback.missingFields()).toEqual(["callerName"]);
     handle.observe(delta("over", `${withinLimit}!`));
     handle.observe(done("over"));
     expect(readback.missingFields()).toEqual(ALL_FIELDS);
@@ -288,6 +294,8 @@ describe("Booking confirmation Readback", () => {
     expect(readback.missingFields()).toEqual([]);
 
     readback.installTarget(READBACK_FIELDS, READBACK_REFERENCE_TIME);
+    handle.observe(payload(TEXT_WITHOUT_NAME));
+    expect(readback.missingFields()).toEqual(["callerName"]);
     handle.observe(payload(`${withinLimit}!`, "payload-over"));
     expect(readback.missingFields()).toEqual(ALL_FIELDS);
     handle.observe(delta("stream-over", "y".repeat(2001)));

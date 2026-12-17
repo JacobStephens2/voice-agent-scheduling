@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expect } from "vitest";
 import { computeWebhookSignature } from "../src/admission.js";
 import { billingPeriodId, BUDGET_LEDGER_FILE } from "../src/budget.js";
 import { createAppointmentLedger } from "../src/calendar/appointment-ledger.js";
@@ -278,6 +279,18 @@ export function createReadbackWithTarget(fields = READBACK_FIELDS) {
   const installed = readback.installTarget(fields, READBACK_REFERENCE_TIME);
   if (installed.status === "invalid") throw new Error(installed.message);
   return readback;
+}
+
+export function coversReadback(events: readonly Record<string, unknown>[], fields = READBACK_FIELDS): boolean {
+  const readback = createReadbackWithTarget(fields);
+  const handle = readback.openObservation();
+  for (const [index, event] of events.entries()) {
+    handle.observe(event);
+    if (index < events.length - 1) {
+      expect(readback.missingFields()).not.toEqual([]);
+    }
+  }
+  return readback.missingFields()?.length === 0;
 }
 
 

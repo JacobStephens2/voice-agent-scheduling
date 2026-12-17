@@ -4,7 +4,7 @@ import { createReadbackWithTarget, READBACK_FIELDS } from "./helpers.js";
 const SPOKEN =
   "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
 
-function observeCopies(count: number, transcript: string): number {
+function timeDoneTranscripts(transcripts: readonly string[]): number {
   const handle = createReadbackWithTarget().openObservation();
   handle.observe({
     type: "response.output_audio_transcript.delta",
@@ -12,7 +12,7 @@ function observeCopies(count: number, transcript: string): number {
     delta: "x".repeat(2000),
   });
   const started = performance.now();
-  for (let index = 0; index < count; index += 1) {
+  for (const transcript of transcripts) {
     handle.observe({
       type: "response.output_audio_transcript.done",
       response_id: "ceiling",
@@ -68,38 +68,23 @@ describe("Readback ceiling restatement", () => {
   });
 
   it("does not repeat edit-distance work for done transcripts that only restate the ceiling", () => {
-    observeCopies(1, "x".repeat(2000));
-    const equalOnce = observeCopies(1, "x".repeat(2000));
-    const equalMany = observeCopies(12, "x".repeat(2000));
+    const equal = "x".repeat(2000);
+    timeDoneTranscripts([equal]);
+    const equalOnce = timeDoneTranscripts([equal]);
+    const equalMany = timeDoneTranscripts(Array<string>(12).fill(equal));
     expect(equalMany).toBeLessThan(equalOnce * 3 + 40);
 
     const edited = `y${"x".repeat(1999)}`;
-    observeCopies(1, edited);
-    const editOnce = observeCopies(1, edited);
-    const editMany = observeCopies(12, edited);
+    timeDoneTranscripts([edited]);
+    const editOnce = timeDoneTranscripts([edited]);
+    const editMany = timeDoneTranscripts(Array<string>(12).fill(edited));
     expect(editMany).toBeLessThan(editOnce * 3 + 40);
 
-    const distinct = (index: number) => `${String.fromCharCode(97 + index)}${"x".repeat(1999)}`;
-    observeCopies(1, distinct(0));
-    const distinctOnce = observeCopies(1, distinct(0));
-    const distinctStarted = performance.now();
-    {
-      const handle = createReadbackWithTarget().openObservation();
-      const seeded = "x".repeat(2000);
-      handle.observe({
-        type: "response.output_audio_transcript.delta",
-        response_id: "ceiling",
-        delta: seeded,
-      });
-      for (let index = 0; index < 12; index += 1) {
-        handle.observe({
-          type: "response.output_audio_transcript.done",
-          response_id: "ceiling",
-          transcript: distinct(index),
-        });
-      }
-    }
-    const distinctMany = performance.now() - distinctStarted;
+    const distinct = Array.from({ length: 12 }, (_, index) => `${String.fromCharCode(97 + index)}${"x".repeat(1999)}`);
+    const firstDistinct = distinct.slice(0, 1);
+    timeDoneTranscripts(firstDistinct);
+    const distinctOnce = timeDoneTranscripts(firstDistinct);
+    const distinctMany = timeDoneTranscripts(distinct);
     expect(distinctMany).toBeLessThan(distinctOnce * 3 + 40);
 
     const transcript = `${SPOKEN}${"x".repeat(1500 - SPOKEN.length)}`;

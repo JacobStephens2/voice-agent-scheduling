@@ -1,17 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assistantResponseEvents, createReadbackWithTarget, READBACK_FIELDS } from "./helpers.js";
-
-function coversReadback(events: readonly Record<string, unknown>[], fields = READBACK_FIELDS): boolean {
-  const readback = createReadbackWithTarget(fields);
-  const handle = readback.openObservation();
-  for (const [index, event] of events.entries()) {
-    handle.observe(event);
-    if (index < events.length - 1) {
-      expect(readback.missingFields()).not.toEqual([]);
-    }
-  }
-  return readback.missingFields()?.length === 0;
-}
+import { assistantResponseEvents, coversReadback, READBACK_FIELDS } from "./helpers.js";
 
 describe("Readback transcript regressions", () => {
   it("does not finish a readback when a required field exists only at the delta/payload splice", () => {
