@@ -95,6 +95,28 @@ describe("appointment booking tool", () => {
     expect(google.writes).toEqual([]);
   });
 
+  it.each([
+    ["truncated earning item", {
+      type: "conversation.item.truncated",
+      item_id: "test-readback-msg",
+      content_index: 0,
+      audio_end_ms: 500,
+    }],
+    ["cleared earning response", { type: "output_audio_buffer.cleared", response_id: "test-readback" }],
+  ])("writes no appointment after a %s", async (_notice, cutoff) => {
+    const google = fakeGoogleCalendar({});
+    const booking = bookingWith(google);
+    const call = booking.openCall({ callId: CALL_ID });
+    const proposed = await proposedOn(call);
+    const proposalId = "proposalId" in proposed ? proposed.proposalId : undefined;
+    completeReadback(call, proposed);
+    call.observe(cutoff);
+
+    const refused = await call.execute("confirm_appointment", { confirmed: true, proposalId });
+    expect(refused.status).toBe("readback_incomplete");
+    expect(google.writes).toEqual([]);
+  });
+
   it("creates no event when the readback was not finished or the proposalId is stale", async () => {
     const google = fakeGoogleCalendar({});
     const booking = bookingWith(google);

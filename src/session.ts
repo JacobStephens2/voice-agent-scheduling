@@ -446,7 +446,9 @@ export function runTelephoneSession(options: {
           sendWhileActive(JSON.stringify({ type: "response.create" }));
           break;
         }
-        case "response.done": {
+        case "response.done":
+        case "output_audio_buffer.cleared":
+        case "conversation.item.truncated": {
           bookingCall?.observe(event);
           break;
         }

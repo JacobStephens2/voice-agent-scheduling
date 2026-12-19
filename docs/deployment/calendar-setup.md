@@ -182,6 +182,16 @@ On the host, credential and selection files live under
   returned field as its own value. A field in one source does not supply a
   field missing from the other, and a field cannot be formed by gluing the
   end of one source to the start of the other.
+  The response and the assistant item that earned that finished Readback are
+  remembered. A Telephone session forwards `output_audio_buffer.cleared` and
+  `conversation.item.truncated` to Readback observation. The finished Readback
+  is withdrawn only when one of those notices cuts that earning item off
+  before its end: a cleared output buffer for the earning response, or a
+  truncation of the earning item. Booking confirmation of the current
+  Appointment proposal then needs a fresh complete Readback and writes no
+  appointment. The Readback stays finished when caller speech starts and that
+  item is not cut off. It stays finished when a later response is cancelled
+  or does not cover the Readback.
   Input transcription stays off. A response that is not a completed readback
   of the current proposal does not create an appointment. Replacing the
   proposal clears the finished readback and requires a new completed readback
