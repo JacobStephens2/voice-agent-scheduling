@@ -58,7 +58,26 @@ export function createBookingReadback(): BookingReadback {
     },
     openObservation() {
       const transcripts = new Map<string, HeldTranscript>();
+      const cutResponseIds = new Set<string>();
+      const cutItemIds = new Set<string>();
+      let earning: { readonly responseId?: string; readonly itemIds: readonly string[] } | undefined;
       let closed = false;
+
+      // A finished Readback stays finished until a cutoff names the response
+      // or item that earned it. Caller speech and a later response do not.
+      const withdrawIfEarningCut = () => {
+        if (!target || target.missingFields.length !== 0 || !earning) {
+          return;
+        }
+        const responseCut = earning.responseId !== undefined && cutResponseIds.has(earning.responseId);
+        const itemCut = earning.itemIds.some((itemId) => cutItemIds.has(itemId));
+        if (!responseCut && !itemCut) {
+          return;
+        }
+        target.missingFields = uncovered(target.patterns);
+        earning = undefined;
+      };
+
       return {
         observe(event) {
           if (closed) {
@@ -69,6 +88,20 @@ export function createBookingReadback(): BookingReadback {
             event.type.startsWith("response.output_audio_transcript")
           ) {
             rememberOutputTranscript(transcripts, event);
+            return;
+          }
+          if (event.type === "output_audio_buffer.cleared") {
+            const responseId = stringField(event.response_id);
+            const itemId = stringField(event.item_id);
+            if (responseId) cutResponseIds.add(responseId);
+            if (itemId) cutItemIds.add(itemId);
+            withdrawIfEarningCut();
+            return;
+          }
+          if (event.type === "conversation.item.truncated") {
+            const itemId = stringField(event.item_id);
+            if (itemId) cutItemIds.add(itemId);
+            withdrawIfEarningCut();
             return;
           }
           if (event.type !== "response.done") {
@@ -92,9 +125,18 @@ export function createBookingReadback(): BookingReadback {
             return;
           }
           // Stream and payload are separate witnesses.
-          const missing = missingReadbackFields(target.patterns, [streamed ?? EMPTY_TRANSCRIPT, payload]);
+          const witnesses = [streamed ?? EMPTY_TRANSCRIPT, payload];
+          const missing = missingReadbackFields(target.patterns, witnesses);
           if (missing) {
             target.missingFields = missing;
+          }
+          if (missing?.length === 0) {
+            const finishedResponseId = responseId || undefined;
+            earning = {
+              responseId: finishedResponseId,
+              itemIds: itemIdsCovering(target.patterns, witnesses),
+            };
+            withdrawIfEarningCut();
           }
         },
         close() {
@@ -119,13 +161,21 @@ function stringField(value: unknown): string {
 
 interface HeldTranscript extends TranscriptWitness {
   readonly overLimit: boolean;
+  readonly itemIds: readonly string[];
   /** Appended done transcript containing the deltas, while it remains the suffix. */
   readonly containmentSuffix?: string;
   /** Exact done restatement accepted without adding text at the ceiling. */
   readonly acceptedCeilingEdit?: string;
 }
 
-const EMPTY_TRANSCRIPT: HeldTranscript = { text: "", repeatedJoins: [], overLimit: false };
+const EMPTY_TRANSCRIPT: HeldTranscript = { text: "", repeatedJoins: [], overLimit: false, itemIds: [] };
+
+function withItemId(held: HeldTranscript, itemId: string): HeldTranscript {
+  if (!itemId || held.itemIds.includes(itemId)) {
+    return held;
+  }
+  return { ...held, itemIds: [...held.itemIds, itemId] };
+}
 
 /** Retain one fragment with its join provenance and remember any refused overflow. */
 function retainTranscriptFragment(
@@ -261,7 +311,7 @@ function rememberOutputTranscript(
     doneTranscript,
     event.type === "response.output_audio_transcript.done",
   );
-  transcripts.set(responseId, withTranscript);
+  transcripts.set(responseId, withItemId(withTranscript, stringField(event.item_id)));
 }
 
 function completedPayloadTranscript(response: unknown): HeldTranscript {
@@ -281,12 +331,16 @@ function completedPayloadTranscript(response: unknown): HeldTranscript {
     if (!Array.isArray(content)) {
       continue;
     }
+    const itemId = stringField((item as { id?: unknown }).id);
     for (const part of content) {
       if (!part || typeof part !== "object") {
         continue;
       }
       const partTranscript = stringField((part as { transcript?: unknown }).transcript);
       held = retainTranscriptFragment(held, partTranscript);
+      if (partTranscript) {
+        held = withItemId(held, itemId);
+      }
       if (held.overLimit) {
         return held;
       }
@@ -308,6 +362,28 @@ interface RepeatedFragmentJoin {
 interface TranscriptWitness {
   readonly text: string;
   readonly repeatedJoins: readonly RepeatedFragmentJoin[];
+}
+
+/** Item ids of witnesses that state every Readback field on their own. */
+function itemIdsCovering(
+  fields: readonly FieldPattern[],
+  sources: readonly HeldTranscript[],
+): readonly string[] {
+  const ids: string[] = [];
+  for (const source of sources) {
+    if (source.overLimit || source.text.trim().length === 0) {
+      continue;
+    }
+    if (!fields.every((field) => containsField(source, field))) {
+      continue;
+    }
+    for (const itemId of source.itemIds) {
+      if (!ids.includes(itemId)) {
+        ids.push(itemId);
+      }
+    }
+  }
+  return ids;
 }
 
 /** Report gaps from the most complete single witness. */

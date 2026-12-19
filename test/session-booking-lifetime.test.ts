@@ -465,6 +465,40 @@ describe("Telephone session stops processing at termination", () => {
     expect(socket.sent).toHaveLength(3);
   });
 
+  it("forwards an earning-item cutoff to Readback observation", async () => {
+    const observe = vi.fn();
+    const socket = new FakeRealtimeSocket("wss://example.test", {});
+    const finished = runTelephoneSession({
+      callId: "call-readback-cutoff",
+      apiKey: "test-key",
+      availabilityTool: createSyntheticAvailabilityTool(),
+      booking: {
+        definitions: () => [],
+        openCall: () => ({
+          execute() {
+            return {};
+          },
+          observe,
+          close() {},
+        }),
+      },
+      connectWebSocket: () => socket,
+    });
+    const cleared = { type: "output_audio_buffer.cleared", response_id: "resp-readback" };
+    const truncated = {
+      type: "conversation.item.truncated",
+      item_id: "item-readback",
+      content_index: 0,
+      audio_end_ms: 800,
+    };
+    socket.receive(cleared);
+    socket.receive(truncated);
+    socket.receive({ type: "input_audio_buffer.speech_started", item_id: "item-caller" });
+    socket.close();
+    await finished;
+    expect(observe.mock.calls).toEqual([[cleared], [truncated]]);
+  });
+
   it.each(["duration warning", "tool reply"] as const)("stops a %s when the first write closes the socket", async (delivery) => {
     vi.useFakeTimers();
     const socket = new FakeRealtimeSocket("wss://example.test", {});
