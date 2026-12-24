@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createAppointmentProposals } from "../src/calendar/booking-proposal.js";
+import type { ReadbackHandle } from "../src/calendar/booking-readback.js";
 import { assistantResponseEvents } from "./helpers.js";
 
 const NOW = new Date("2026-09-07T14:00:00-04:00");
@@ -39,17 +40,19 @@ function eligible(proposals: ReturnType<typeof owner>, proposalId: string) {
   return result.proposal;
 }
 
-function speak(
-  proposals: ReturnType<typeof owner>,
+function speakThrough(
+  handle: ReadbackHandle,
   proposed: ReturnType<typeof propose>,
+  responseId: string,
 ) {
-  const handle = proposals.openReadback();
-  for (const event of assistantResponseEvents({
-    responseId: "readback",
-    transcriptDelta: proposed.readback,
-  })) {
+  for (const event of assistantResponseEvents({ responseId, transcriptDelta: proposed.readback })) {
     handle.observe(event);
   }
+}
+
+function speak(proposals: ReturnType<typeof owner>, proposed: ReturnType<typeof propose>) {
+  const handle = proposals.openReadback();
+  speakThrough(handle, proposed, "readback");
   handle.close();
 }
 
@@ -162,6 +165,42 @@ describe("Appointment proposal eligibility", () => {
       expect(proposals.currentForInsert({ ...current, callId: "other-call" })).toBeUndefined();
     },
   );
+
+  it.each([
+    ["replacement", "conversation.item.truncated"],
+    ["replacement", "output_audio_buffer.cleared"],
+    ["original", "conversation.item.truncated"],
+    ["original", "output_audio_buffer.cleared"],
+  ])("only the handle that finished the replacement can withdraw its Readback (%s, %s)", (responseId, type) => {
+    const cutoff = (id: string) => type === "conversation.item.truncated"
+      ? { type, item_id: `${id}-msg` }
+      : { type, response_id: id };
+    const proposals = owner();
+    const first = propose(proposals);
+    const original = proposals.openReadback();
+    const current = proposals.openReadback();
+    speakThrough(original, first, "original");
+    expect(check(proposals, first.proposalId).status).toBe("eligible");
+
+    const replacement = propose(proposals);
+    const allMissing = {
+      status: "readback_incomplete",
+      missingFields: ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"],
+    };
+    expect(check(proposals, replacement.proposalId)).toMatchObject(allMissing);
+    speakThrough(current, replacement, responseId);
+    const captured = eligible(proposals, replacement.proposalId);
+    original.observe(cutoff("original"));
+    expect(check(proposals, replacement.proposalId).status).toBe("eligible");
+    expect(proposals.currentForInsert(captured)).toEqual(captured);
+
+    current.observe(cutoff(responseId));
+    expect(check(proposals, replacement.proposalId)).toMatchObject(allMissing);
+    expect(proposals.currentForInsert(captured)).toBeUndefined();
+    speak(proposals, replacement);
+    expect(eligible(proposals, replacement.proposalId)).toEqual(captured);
+    expect(proposals.currentForInsert(captured)).toEqual(captured);
+  });
 
   it("tests response coverage against the proposal current at completion", () => {
     const proposals = owner();

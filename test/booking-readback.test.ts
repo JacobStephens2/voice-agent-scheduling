@@ -160,6 +160,19 @@ describe("Booking confirmation Readback", () => {
     expect(readback.missingFields()).toEqual(ALL_FIELDS);
   });
 
+  it.each([
+    { stream: TEXT, payload: `X${TEXT}`, missing: ["callerName"] },
+    { stream: `X${TEXT}`, payload: TEXT, missing: ["callerName"] },
+    { stream: TEXT_WITHOUT_NAME, payload: TEXT.replace("Eastern Time", ""), missing: ["callerName"] },
+    { stream: "Ada Lovelace", payload: TEXT_WITHOUT_NAME, missing: ["callerName"] },
+  ])("reports gaps from the best single eligible transcript %j", ({ stream, payload: text, missing }) => {
+    const readback = createReadbackWithTarget();
+    const handle = readback.openObservation();
+    handle.observe(delta("one", stream));
+    handle.observe(payload(text, "one"));
+    expect(readback.missingFields()).toEqual(missing);
+  });
+
   it("preserves partial diagnostics through empty, whitespace-only and cancelled completions", () => {
     const readback = createReadbackWithTarget();
     const handle = readback.openObservation();

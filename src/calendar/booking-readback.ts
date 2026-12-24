@@ -33,9 +33,23 @@ export interface BookingReadback {
   openObservation(): ReadbackHandle;
 }
 
+type ReadbackState =
+  | { readonly status: "incomplete"; readonly missing: readonly ReadbackField[] }
+  | {
+      readonly status: "finished";
+      readonly handleId: symbol;
+      readonly responseId?: string;
+      readonly itemIds: readonly string[];
+    };
+
+interface ReadbackTarget {
+  readonly patterns: readonly FieldPattern[];
+  state: ReadbackState;
+}
+
 /** Owns the current Readback target shared by one call's observation handles. */
 export function createBookingReadback(): BookingReadback {
-  let target: { patterns: readonly FieldPattern[]; missingFields: readonly ReadbackField[] } | undefined;
+  let target: ReadbackTarget | undefined;
 
   return {
     installTarget(fields, referenceTime) {
@@ -47,11 +61,12 @@ export function createBookingReadback(): BookingReadback {
       if (sentence.length > READBACK_TRANSCRIPT_LIMIT) {
         return readbackTooLong();
       }
-      target = { patterns, missingFields: uncovered(patterns) };
+      target = { patterns, state: uncovered(patterns) };
       return { status: "installed", sentence };
     },
     missingFields() {
-      return target && [...target.missingFields];
+      if (!target) return undefined;
+      return target.state.status === "finished" ? [] : [...target.state.missing];
     },
     clearTarget() {
       target = undefined;
@@ -60,22 +75,20 @@ export function createBookingReadback(): BookingReadback {
       const transcripts = new Map<string, HeldTranscript>();
       const cutResponseIds = new Set<string>();
       const cutItemIds = new Set<string>();
-      let earning: { readonly responseId?: string; readonly itemIds: readonly string[] } | undefined;
+      const handleId = Symbol();
       let closed = false;
 
-      // A finished Readback stays finished until a cutoff names the response
-      // or item that earned it. Caller speech and a later response do not.
+      // Provider ids are scoped to the observation that earned Readback.
       const withdrawIfEarningCut = () => {
-        if (!target || target.missingFields.length !== 0 || !earning) {
+        if (target?.state.status !== "finished" || target.state.handleId !== handleId) {
           return;
         }
+        const earning = target.state;
         const responseCut = earning.responseId !== undefined && cutResponseIds.has(earning.responseId);
         const itemCut = earning.itemIds.some((itemId) => cutItemIds.has(itemId));
-        if (!responseCut && !itemCut) {
-          return;
+        if (responseCut || itemCut) {
+          target.state = uncovered(target.patterns);
         }
-        target.missingFields = uncovered(target.patterns);
-        earning = undefined;
       };
 
       return {
@@ -116,28 +129,11 @@ export function createBookingReadback(): BookingReadback {
           if (responseId) {
             transcripts.delete(responseId);
           }
-          if (response?.status !== "completed" || !target?.missingFields.length) {
+          if (response?.status !== "completed" || target?.state.status !== "incomplete") {
             return;
           }
-          const payload = streamed?.overLimit ? EMPTY_TRANSCRIPT : completedPayloadTranscript(response);
-          if (streamed?.overLimit || payload.overLimit) {
-            target.missingFields = uncovered(target.patterns);
-            return;
-          }
-          // Stream and payload are separate witnesses.
-          const witnesses = [streamed ?? EMPTY_TRANSCRIPT, payload];
-          const missing = missingReadbackFields(target.patterns, witnesses);
-          if (missing) {
-            target.missingFields = missing;
-          }
-          if (missing?.length === 0) {
-            const finishedResponseId = responseId || undefined;
-            earning = {
-              responseId: finishedResponseId,
-              itemIds: itemIdsCovering(target.patterns, witnesses),
-            };
-            withdrawIfEarningCut();
-          }
+          target.state = assessCompletedResponse(target, handleId, responseId, response, streamed);
+          withdrawIfEarningCut();
         },
         close() {
           closed = true;
@@ -288,8 +284,8 @@ function editDistanceAtMost(
   return (previous[right.length] ?? budget + 1) <= budget;
 }
 
-function uncovered(fields: readonly FieldPattern[]): readonly ReadbackField[] {
-  return fields.map(({ field }) => field);
+function uncovered(fields: readonly FieldPattern[]): ReadbackState {
+  return { status: "incomplete", missing: fields.map(({ field }) => field) };
 }
 
 function rememberOutputTranscript(
@@ -364,54 +360,48 @@ interface TranscriptWitness {
   readonly repeatedJoins: readonly RepeatedFragmentJoin[];
 }
 
-/** Item ids of witnesses that state every Readback field on their own. */
-function itemIdsCovering(
-  fields: readonly FieldPattern[],
-  sources: readonly HeldTranscript[],
-): readonly string[] {
-  const ids: string[] = [];
-  for (const source of sources) {
-    if (source.overLimit || source.text.trim().length === 0) {
-      continue;
-    }
-    if (!fields.every((field) => containsField(source, field))) {
-      continue;
-    }
-    for (const itemId of source.itemIds) {
-      if (!ids.includes(itemId)) {
-        ids.push(itemId);
-      }
-    }
-  }
-  return ids;
-}
+/**
+ * Only an eligible witness can finish Readback. Once it does, a cutoff
+ * can name any copy that independently covered every field.
+ */
+function assessCompletedResponse(
+  target: ReadbackTarget,
+  handleId: symbol,
+  responseId: string,
+  response: unknown,
+  streamed: HeldTranscript = EMPTY_TRANSCRIPT,
+): ReadbackState {
+  if (streamed.overLimit) return uncovered(target.patterns);
+  const payload = completedPayloadTranscript(response);
+  if (payload.overLimit) return uncovered(target.patterns);
 
-/** Report gaps from the most complete single witness. */
-function missingReadbackFields(
-  fields: readonly FieldPattern[],
-  sources: readonly TranscriptWitness[],
-): readonly ReadbackField[] | undefined {
+  const sources = [streamed, payload].filter((source) => source.text.trim().length > 0);
+  const eligible = uncontainedSources(sources);
+  const itemIds = new Set<string>();
   let best: readonly ReadbackField[] | undefined;
-  for (const source of uncontainedSources(sources)) {
-    const missing = fields.filter((field) => !containsField(source, field)).map(({ field }) => field);
-    if (!best || missing.length < best.length) {
+  for (const source of sources) {
+    const missing = target.patterns
+      .filter((field) => !containsField(source, field))
+      .map(({ field }) => field);
+    if (eligible.includes(source) && (!best || missing.length < best.length)) {
       best = missing;
     }
+    if (missing.length === 0) {
+      for (const itemId of source.itemIds) itemIds.add(itemId);
+    }
   }
-  return best;
+  if (!best) return target.state;
+  if (best.length) return { status: "incomplete", missing: best };
+  return { status: "finished", handleId, responseId: responseId || undefined, itemIds: [...itemIds] };
 }
 
 /**
- * A source already contained in another is the same text with a cut at its
- * edge. That cut is not a field boundary. Near-copies where neither string
- * contains the other stay separate and are not concatenated.
+ * A cut at the edge of a shorter copy can open a false field boundary.
+ * Keep the first witness for equal text, since its joins can differ.
  */
 function uncontainedSources(sources: readonly TranscriptWitness[]): TranscriptWitness[] {
   let kept: TranscriptWitness[] = [];
   for (const source of sources) {
-    if (source.text.trim().length === 0) {
-      continue;
-    }
     if (kept.some((existing) => existing.text.includes(source.text))) {
       continue;
     }
