@@ -182,6 +182,10 @@ export async function openTelephoneSession(
   return socket;
 }
 
+export function assistantItemId(responseId: string, source: "stream" | "payload"): string {
+  return source === "stream" ? `${responseId}-msg` : `${responseId}-item`;
+}
+
 /**
  * One provider assistant response. Transcript text from
  * `response.output_audio_transcript` events stays separate from transcript
@@ -202,7 +206,7 @@ export function assistantResponseEvents(
     events.push({
       type: "response.output_audio_transcript.delta",
       response_id: options.responseId,
-      item_id: `${options.responseId}-msg`,
+      item_id: assistantItemId(options.responseId, "stream"),
       delta: options.transcriptDelta,
     });
   }
@@ -210,7 +214,7 @@ export function assistantResponseEvents(
     events.push({
       type: "response.output_audio_transcript.done",
       response_id: options.responseId,
-      item_id: `${options.responseId}-msg`,
+      item_id: assistantItemId(options.responseId, "stream"),
       transcript: options.transcriptDone,
     });
   }
@@ -225,7 +229,7 @@ export function assistantResponseEvents(
         ? {
             output: [
               {
-                id: `${options.responseId}-item`,
+                id: assistantItemId(options.responseId, "payload"),
                 type: "message",
                 role: "assistant",
                 content: [{ type: "output_audio", transcript: payloadTranscript }],

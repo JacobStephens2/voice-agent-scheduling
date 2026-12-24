@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createReadbackWithTarget } from "./helpers.js";
+import { assistantItemId, assistantResponseEvents, createReadbackWithTarget } from "./helpers.js";
 
 const TEXT = "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
 const ALL_FIELDS = ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"];
@@ -24,6 +24,46 @@ function finishReadback(
 }
 
 describe("Readback cutoff", () => {
+  it.each([
+    { type: "output_audio_buffer.cleared", response_id: RESPONSE_ID },
+    { type: "conversation.item.truncated", item_id: ITEM_ID },
+  ])("keeps a prior $type local to its handle when ids coincide", (cutoff) => {
+    const readback = createReadbackWithTarget();
+    const interrupted = readback.openObservation();
+    const other = readback.openObservation();
+    interrupted.observe(cutoff);
+    finishReadback(interrupted);
+    expect(readback.missingFields()).toEqual(ALL_FIELDS);
+
+    finishReadback(other);
+    expect(readback.missingFields()).toEqual([]);
+    other.close();
+    other.observe(cutoff);
+    interrupted.observe(cutoff);
+    expect(readback.missingFields()).toEqual([]);
+  });
+
+  it.each([
+    { stream: TEXT, payload: TEXT, earning: "stream" },
+    { stream: TEXT, payload: `Confirmed. ${TEXT}`, earning: "stream" },
+    { stream: TEXT, payload: "Ada Lovelace", earning: "stream", partial: "payload" },
+    { stream: "Ada Lovelace", payload: TEXT, earning: "payload", partial: "stream" },
+  ] as const)("withdraws for the complete $earning item (#%#)", ({ stream, payload, earning, partial }) => {
+    const readback = createReadbackWithTarget();
+    const handle = readback.openObservation();
+    const events = assistantResponseEvents({
+      responseId: RESPONSE_ID, transcriptDelta: stream, payloadTranscript: payload,
+    });
+    for (const event of events) handle.observe(event);
+    expect(readback.missingFields()).toEqual([]);
+    if (partial) {
+      handle.observe({ type: "conversation.item.truncated", item_id: assistantItemId(RESPONSE_ID, partial) });
+      expect(readback.missingFields()).toEqual([]);
+    }
+    handle.observe({ type: "conversation.item.truncated", item_id: assistantItemId(RESPONSE_ID, earning) });
+    expect(readback.missingFields()).toEqual(ALL_FIELDS);
+  });
+
   it("withdraws a finished Readback when the earning response's audio is cleared", () => {
     const readback = createReadbackWithTarget();
     const handle = readback.openObservation();
