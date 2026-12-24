@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assistantResponseEvents, createReadbackWithTarget } from "./helpers.js";
+import { assistantItemId, assistantResponseEvents, createReadbackWithTarget } from "./helpers.js";
 
 const TEXT = "Ada Lovelace, 555-123-9876, Friday, September eleventh, 10:00 AM to 10:30 AM Eastern Time";
 const ALL_FIELDS = ["callerName", "callbackNumber", "date", "startTime", "endTime", "timezone"];
@@ -44,11 +44,11 @@ describe("Readback cutoff", () => {
   });
 
   it.each([
-    { stream: TEXT, payload: TEXT, earning: "msg" },
-    { stream: TEXT, payload: `Confirmed. ${TEXT}`, earning: "msg" },
-    { stream: TEXT, payload: "Ada Lovelace", earning: "msg", partial: "item" },
-    { stream: "Ada Lovelace", payload: TEXT, earning: "item", partial: "msg" },
-  ])("withdraws only for an item that independently covered every field (#%#)", ({ stream, payload, earning, partial }) => {
+    { stream: TEXT, payload: TEXT, earning: "stream" },
+    { stream: TEXT, payload: `Confirmed. ${TEXT}`, earning: "stream" },
+    { stream: TEXT, payload: "Ada Lovelace", earning: "stream", partial: "payload" },
+    { stream: "Ada Lovelace", payload: TEXT, earning: "payload", partial: "stream" },
+  ] as const)("withdraws for the complete $earning item (#%#)", ({ stream, payload, earning, partial }) => {
     const readback = createReadbackWithTarget();
     const handle = readback.openObservation();
     const events = assistantResponseEvents({
@@ -57,10 +57,10 @@ describe("Readback cutoff", () => {
     for (const event of events) handle.observe(event);
     expect(readback.missingFields()).toEqual([]);
     if (partial) {
-      handle.observe({ type: "conversation.item.truncated", item_id: `${RESPONSE_ID}-${partial}` });
+      handle.observe({ type: "conversation.item.truncated", item_id: assistantItemId(RESPONSE_ID, partial) });
       expect(readback.missingFields()).toEqual([]);
     }
-    handle.observe({ type: "conversation.item.truncated", item_id: `${RESPONSE_ID}-${earning}` });
+    handle.observe({ type: "conversation.item.truncated", item_id: assistantItemId(RESPONSE_ID, earning) });
     expect(readback.missingFields()).toEqual(ALL_FIELDS);
   });
 

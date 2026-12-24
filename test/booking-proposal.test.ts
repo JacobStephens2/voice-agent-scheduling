@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAppointmentProposals } from "../src/calendar/booking-proposal.js";
 import type { ReadbackHandle } from "../src/calendar/booking-readback.js";
-import { assistantResponseEvents } from "./helpers.js";
+import { assistantItemId, assistantResponseEvents } from "./helpers.js";
 
 const NOW = new Date("2026-09-07T14:00:00-04:00");
 const CALL_ID = "proposal-call";
@@ -173,7 +173,7 @@ describe("Appointment proposal eligibility", () => {
     ["original", "output_audio_buffer.cleared"],
   ])("only the handle that finished the replacement can withdraw its Readback (%s, %s)", (responseId, type) => {
     const cutoff = (id: string) => type === "conversation.item.truncated"
-      ? { type, item_id: `${id}-msg` }
+      ? { type, item_id: assistantItemId(id, "stream") }
       : { type, response_id: id };
     const proposals = owner();
     const first = propose(proposals);
