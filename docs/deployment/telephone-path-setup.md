@@ -66,13 +66,18 @@ response instead of guessing.
   PSTN leg hung up for retry) before the estimated allowance is exhausted.
 - When provider hangup succeeds, the reservation settles to the duration
   observed at the decision to end the Telephone session. A hangup that fails,
-  or is still pending after 10 seconds, leaves the reservation and the
-  one-caller claim in place.
+  or is still pending after 10 seconds, is the exception: the service spends
+  the full outstanding reservation instead of that observed duration, stores
+  a `call_end_unconfirmed` pause in the budget ledger, and only then releases
+  the slot and the one-caller claim. A later hangup result does not replace
+  that spend with observed duration or clear the pause.
 - Accounting persists in `<dataDir>/budget-ledger.json` alongside the
   one-caller claim (`active-call.json`); a restart cannot reset spend or
   reservations. A reservation left by a crashed process counts as spent,
   and its stale caller slot is freed, so the service neither admits two
-  callers nor stays permanently occupied.
+  callers nor stays permanently occupied. A stored `call_end_unconfirmed`
+  pause survives restart and keeps Scheduling call admission paused until
+  maintenance resume.
 
 ### Billing period and reset
 

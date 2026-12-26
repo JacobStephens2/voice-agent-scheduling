@@ -61,6 +61,9 @@ curl -fsS -X POST -H "Authorization: Bearer $EVIDENCE_TOKEN" \
 before a resume should survive the next restart. Budget exhaustion
 (`budget_exhausted` / `budget_unavailable`) and incomplete restore
 (`recovery_pending` / `restored_state_incomplete`) also pause admissions.
+An unconfirmed hangup pauses admissions with `call_end_unconfirmed` until
+maintenance resume. Resume clears that pause and an operator pause. It does
+not clear budget exhaustion or a recovery pause.
 
 ## Credential renewal
 

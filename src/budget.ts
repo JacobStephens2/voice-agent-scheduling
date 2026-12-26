@@ -40,7 +40,10 @@ export const DURATION_WARNING_LEAD_MS_DEFAULT = 60 * 1000;
 
 export const BUDGET_LEDGER_FILE = "budget-ledger.json";
 
-export type BudgetBlockReason = "budget_exhausted" | "budget_unavailable";
+export type BudgetBlockReason =
+  | "budget_exhausted"
+  | "budget_unavailable"
+  | "call_end_unconfirmed";
 
 export type BudgetReserveResult =
   | { readonly admitted: true; readonly reservationMicroUsd: number }
@@ -67,9 +70,22 @@ export interface BudgetLedgerOptions {
   readonly now?: () => Date;
 }
 
+export interface UnconfirmedCallEndSpend {
+  /** False when the spend and pause could not be stored. The caller keeps the slot. */
+  readonly stored: boolean;
+  readonly spentMicroUsd: number;
+}
+
 export interface BudgetLedger {
   tryReserve(callId: string): BudgetReserveResult;
   settle(callId: string, durationMs: number): number;
+  /**
+   * Move this call's outstanding reservation into spent usage and pause
+   * admissions until maintenance resume. Both changes are one ledger write.
+   */
+  spendOutstandingReservation(callId: string): UnconfirmedCallEndSpend;
+  /** Clear a stored call_end_unconfirmed pause. Does not change spent usage. */
+  clearCallEndUnconfirmed(): boolean;
   snapshot(): BudgetSnapshot;
 }
 
@@ -78,6 +94,7 @@ interface PersistedLedger {
   fixedMicroUsd: number;
   spentMicroUsd: number;
   reservations: Record<string, number>;
+  callEndUnconfirmed: boolean;
 }
 
 /** Billing period: a UTC calendar month, resetting on the 1st at 00:00 UTC. */
@@ -129,6 +146,7 @@ interface ParsedLedger {
   fixedMicroUsd?: number;
   spentMicroUsd: number;
   reservations: Record<string, number>;
+  callEndUnconfirmed: boolean;
 }
 
 function parsePersistedLedger(value: unknown): ParsedLedger | undefined {
@@ -151,6 +169,13 @@ function parsePersistedLedger(value: unknown): ParsedLedger | undefined {
     }
     reservations[callId] = amount;
   }
+  let callEndUnconfirmed = false;
+  if ("callEndUnconfirmed" in value && value.callEndUnconfirmed !== undefined) {
+    if (typeof value.callEndUnconfirmed !== "boolean") {
+      return undefined;
+    }
+    callEndUnconfirmed = value.callEndUnconfirmed;
+  }
   if ("fixedMicroUsd" in value && value.fixedMicroUsd !== undefined) {
     if (!isFiniteNonNegative(value.fixedMicroUsd)) {
       return undefined;
@@ -160,13 +185,34 @@ function parsePersistedLedger(value: unknown): ParsedLedger | undefined {
       fixedMicroUsd: value.fixedMicroUsd,
       spentMicroUsd: value.spentMicroUsd,
       reservations,
+      callEndUnconfirmed,
     };
   }
   return {
     periodId: value.periodId,
     spentMicroUsd: value.spentMicroUsd,
     reservations,
+    callEndUnconfirmed,
   };
+}
+
+function ledgerDocument(state: PersistedLedger): string {
+  const document: {
+    periodId: string;
+    fixedMicroUsd: number;
+    spentMicroUsd: number;
+    reservations: Record<string, number>;
+    callEndUnconfirmed?: true;
+  } = {
+    periodId: state.periodId,
+    fixedMicroUsd: state.fixedMicroUsd,
+    spentMicroUsd: state.spentMicroUsd,
+    reservations: state.reservations,
+  };
+  if (state.callEndUnconfirmed) {
+    document.callEndUnconfirmed = true;
+  }
+  return JSON.stringify(document);
 }
 
 type BudgetLedgerRead =
@@ -230,28 +276,41 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
     ? fullCallReservationMicroUsd(maxCallDurationMs, perMinuteMicroUsd, reserveMargin)
     : 0;
 
-  const freshState = (): PersistedLedger => ({
+  const freshState = (callEndUnconfirmed = false): PersistedLedger => ({
     periodId: billingPeriodId(now()),
     fixedMicroUsd,
     spentMicroUsd: 0,
     reservations: {},
+    callEndUnconfirmed,
   });
 
   let state: PersistedLedger = freshState();
   let ledgerUnusable = false;
 
-  const save = (): void => {
-    if (!options.dataDir || ledgerUnusable) {
-      return;
+  const persist = (): boolean => {
+    if (ledgerUnusable) {
+      return false;
     }
+    if (!options.dataDir) {
+      return true;
+    }
+    const path = ledgerPath(options.dataDir);
     try {
       mkdirSync(options.dataDir, { recursive: true });
-      const path = ledgerPath(options.dataDir);
-      writeFileSync(path, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
+      writeFileSync(path, ledgerDocument(state), { encoding: "utf8", mode: 0o600 });
+    } catch {
+      return false;
+    }
+    try {
       chmodSync(path, 0o600);
     } catch {
-      // Accounting stays in memory when the ledger cannot be persisted.
+      // The ledger bytes are already stored.
     }
+    return true;
+  };
+
+  const save = (): void => {
+    persist();
   };
 
   const load = (): void => {
@@ -270,10 +329,12 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
         fixedMicroUsd: read.ledger.fixedMicroUsd ?? fixedMicroUsd,
         spentMicroUsd: read.ledger.spentMicroUsd,
         reservations: { ...read.ledger.reservations },
+        callEndUnconfirmed: read.ledger.callEndUnconfirmed,
       };
     }
     if (state.periodId !== billingPeriodId(now())) {
-      state = freshState();
+      // The pause is not monthly spend. A new period keeps it until resume.
+      state = freshState(state.callEndUnconfirmed);
       save();
     }
   };
@@ -285,6 +346,11 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
     if (!configured || ledgerUnusable) {
       return "budget_unavailable";
     }
+    // Report the clearable hangup pause before exhaustion so resume is visible.
+    // Exhaustion remains after that pause is cleared.
+    if (state.callEndUnconfirmed) {
+      return "call_end_unconfirmed";
+    }
     if (
       state.fixedMicroUsd + state.spentMicroUsd + reservedTotal() + newCallReservation >=
       monthlyTargetMicroUsd
@@ -293,6 +359,14 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
     }
     return undefined;
   };
+
+  const copyState = (): PersistedLedger => ({
+    periodId: state.periodId,
+    fixedMicroUsd: state.fixedMicroUsd,
+    spentMicroUsd: state.spentMicroUsd,
+    reservations: { ...state.reservations },
+    callEndUnconfirmed: state.callEndUnconfirmed,
+  });
 
   load();
   // A restart never carries live sessions: any reservation left on disk
@@ -321,7 +395,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
         };
       }
       if (state.periodId !== billingPeriodId(now())) {
-        state = freshState();
+        state = freshState(state.callEndUnconfirmed);
       }
       const blocked = pauseReason();
       if (blocked) {
@@ -332,7 +406,9 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
           detail:
             blocked === "budget_unavailable"
               ? "Provider rates are not configured; usage cannot be estimated."
-              : "The estimated monthly allowance is exhausted.",
+              : blocked === "call_end_unconfirmed"
+                ? "Provider hangup was not confirmed; Scheduling call admission is paused."
+                : "The estimated monthly allowance is exhausted.",
         };
       }
       state.reservations[callId] = newCallReservation;
@@ -345,7 +421,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
         return 0;
       }
       if (state.periodId !== billingPeriodId(now())) {
-        state = freshState();
+        state = freshState(state.callEndUnconfirmed);
       }
       delete state.reservations[callId];
       const actual = configured
@@ -354,6 +430,46 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       state.spentMicroUsd += actual;
       save();
       return actual;
+    },
+
+    spendOutstandingReservation(callId: string): UnconfirmedCallEndSpend {
+      if (ledgerUnusable) {
+        return { stored: false, spentMicroUsd: 0 };
+      }
+      const amount = state.reservations[callId] ?? 0;
+      const previous = copyState();
+      const periodId = billingPeriodId(now());
+      if (state.periodId !== periodId) {
+        state = {
+          periodId,
+          fixedMicroUsd,
+          spentMicroUsd: amount,
+          reservations: {},
+          callEndUnconfirmed: true,
+        };
+      } else {
+        state.spentMicroUsd += amount;
+        delete state.reservations[callId];
+        state.callEndUnconfirmed = true;
+      }
+      if (!persist()) {
+        state = previous;
+        return { stored: false, spentMicroUsd: 0 };
+      }
+      return { stored: true, spentMicroUsd: amount };
+    },
+
+    clearCallEndUnconfirmed(): boolean {
+      if (!state.callEndUnconfirmed) {
+        return true;
+      }
+      const previous = state.callEndUnconfirmed;
+      state.callEndUnconfirmed = false;
+      if (!persist()) {
+        state.callEndUnconfirmed = previous;
+        return false;
+      }
+      return true;
     },
 
     snapshot(): BudgetSnapshot {
