@@ -180,10 +180,17 @@ export function connectProductionRealtimeSocket(
 
 function defaultHangupCall(apiKey: string): (callId: string) => Promise<void> {
   return async (callId: string) => {
-    await fetch(`https://api.x.ai/v1/realtime/calls/${encodeURIComponent(callId)}/hangup`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
+    const response = await fetch(
+      `https://api.x.ai/v1/realtime/calls/${encodeURIComponent(callId)}/hangup`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+      },
+    );
+    await response.body?.cancel();
+    if (!response.ok) {
+      throw new Error("Provider hangup was rejected");
+    }
   };
 }
 
@@ -248,8 +255,20 @@ export function createCallLifecycleManager(
         toolRoundTrips: 0,
         durationMs: 0,
         durationWarningSent: false,
+        hangupSucceeded: false,
         error: COORDINATOR_ERROR_MESSAGE,
       };
+    }
+
+    // A failed or still-pending hangup is not success. Leave the slot, claim,
+    // and reservation in place. Spending that reservation is a later ticket.
+    if (outcome.hangupSucceeded !== true) {
+      try {
+        evidence.record(outcome, allocation);
+      } catch {
+        // The hold stays even when the operational record cannot be written.
+      }
+      return;
     }
 
     allocation.release();

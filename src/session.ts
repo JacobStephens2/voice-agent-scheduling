@@ -64,11 +64,18 @@ export interface SessionOutcome {
   readonly toolRoundTrips: number;
   readonly durationMs: number;
   readonly durationWarningSent: boolean;
+  /**
+   * Provider hangup resolved within the fixed session-timer bound.
+   * Absent means the session did not confirm hangup, so admission must not release.
+   */
+  readonly hangupSucceeded?: boolean;
   readonly error?: string;
 }
 
 const DEFAULT_MAX_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_WARNING_LEAD_MS = 60 * 1000;
+/** Fixed bound for a successful provider hangup. Not an environment setting. */
+const HANGUP_SUCCESS_BOUND_MS = 10_000;
 
 const DURATION_LIMIT_REACHED = "duration_limit_reached";
 export const COORDINATOR_ERROR_MESSAGE = "Coordinator unhandled error";
@@ -256,6 +263,44 @@ export async function requestBestEffortHangup(
   }
 }
 
+/** True only when hangup settles before the session-timer bound. A later result is ignored. */
+function hangupSucceededWithinBound(
+  callId: string,
+  hangupCall: ((callId: string) => Promise<void>) | undefined,
+): Promise<boolean> {
+  if (!hangupCall) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    let decided = false;
+    const timer = setTimeout(() => {
+      if (decided) {
+        return;
+      }
+      decided = true;
+      resolve(false);
+    }, HANGUP_SUCCESS_BOUND_MS);
+    const finish = (succeeded: boolean) => {
+      if (decided) {
+        return;
+      }
+      decided = true;
+      clearTimeout(timer);
+      resolve(succeeded);
+    };
+    let attempt: Promise<unknown>;
+    try {
+      attempt = Promise.resolve(hangupCall(callId));
+    } catch {
+      attempt = Promise.reject(new Error("Provider hangup was rejected"));
+    }
+    attempt.then(
+      () => finish(true),
+      () => finish(false),
+    );
+  });
+}
+
 export function runTelephoneSession(options: {
   callId: string;
   apiKey: string;
@@ -316,22 +361,25 @@ export function runTelephoneSession(options: {
           error = COORDINATOR_ERROR_MESSAGE;
         }
       }
-      void requestBestEffortHangup(options.callId, options.hangupCall);
+      const hangupSucceeded = hangupSucceededWithinBound(options.callId, options.hangupCall);
       try {
         socket?.close();
       } catch {
         // The provider socket may already be closed.
       }
-      resolve({
-        callId: options.callId,
-        status,
-        modelVerified,
-        modelReported,
-        reasoningVerified,
-        toolRoundTrips,
-        durationMs,
-        durationWarningSent: warningSent,
-        error,
+      void hangupSucceeded.then((succeeded) => {
+        resolve({
+          callId: options.callId,
+          status,
+          modelVerified,
+          modelReported,
+          reasoningVerified,
+          toolRoundTrips,
+          durationMs,
+          durationWarningSent: warningSent,
+          hangupSucceeded: succeeded,
+          error,
+        });
       });
     };
 
