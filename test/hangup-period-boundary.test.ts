@@ -73,4 +73,91 @@ describe("unconfirmed hangup across a billing-period boundary", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps the other reservation when a confirmed hangup crosses the month first", async () => {
+    let now = new Date("2026-01-31T23:50:00.000Z");
+    const dataDir = await mkdtemp(join(tmpdir(), "scheduling-hangup-period-settle-"));
+    const sockets: FakeRealtimeSocket[] = [];
+    const manager = createCallLifecycleManager({
+      webhookSecret: WEBHOOK_SECRET,
+      apiKey: "test-xai-key",
+      maxConcurrentCalls: 2,
+      availabilityTool: createSyntheticAvailabilityTool(),
+      connectWebSocket: (url, headers) => {
+        const socket = new FakeRealtimeSocket(url, headers);
+        sockets.push(socket);
+        return socket;
+      },
+      hangupCall: async () => {},
+      dataDir,
+      perMinuteMicroUsd: PER_MINUTE_MICRO_USD,
+      monthlyTargetMicroUsd: 25_000_000,
+      fixedMonthlyMicroUsd: 0,
+      now: () => now,
+    });
+    try {
+      await admit(manager, "call-period-a", "evt-period-a");
+      await admit(manager, "call-period-b", "evt-period-b");
+      expect(manager.budgetSnapshot().reservedMicroUsd).toBe(1_500_000);
+      now = new Date("2026-02-01T00:10:00.000Z");
+      sockets[0]!.close();
+      await recordedEvidence(() => manager.listEvidence(), "call-period-a");
+      expect(manager.budgetSnapshot().reservedMicroUsd).toBe(750_000);
+    } finally {
+      for (const socket of sockets) {
+        socket.close();
+      }
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("successful hangup opening a billing period", () => {
+  it("still spends the other call's full reservation when that hangup fails", async () => {
+    let now = new Date("2026-01-31T23:50:00.000Z");
+    const dataDir = await mkdtemp(join(tmpdir(), "scheduling-hangup-success-period-"));
+    const sockets: FakeRealtimeSocket[] = [];
+    const manager = createCallLifecycleManager({
+      webhookSecret: WEBHOOK_SECRET,
+      apiKey: "test-xai-key",
+      maxConcurrentCalls: 2,
+      availabilityTool: createSyntheticAvailabilityTool(),
+      connectWebSocket: (url, headers) => {
+        const socket = new FakeRealtimeSocket(url, headers);
+        sockets.push(socket);
+        return socket;
+      },
+      hangupCall: async (callId) => {
+        if (callId === "call-period-b") {
+          throw new Error("provider rejected hangup");
+        }
+      },
+      dataDir,
+      perMinuteMicroUsd: PER_MINUTE_MICRO_USD,
+      monthlyTargetMicroUsd: 25_000_000,
+      fixedMonthlyMicroUsd: 0,
+      now: () => now,
+    });
+    try {
+      await admit(manager, "call-period-a", "evt-period-a");
+      await admit(manager, "call-period-b", "evt-period-b");
+      expect(manager.budgetSnapshot().reservedMicroUsd).toBe(1_500_000);
+      now = new Date("2026-02-01T00:10:00.000Z");
+      sockets[0]!.close();
+      await recordedEvidence(() => manager.listEvidence(), "call-period-a");
+      sockets[1]!.close();
+      const failed = await recordedEvidence(() => manager.listEvidence(), "call-period-b");
+      expect(failed).toMatchObject({
+        status: "failed",
+        error: "call_end_unconfirmed",
+        estimatedCostMicroUsd: 750_000,
+      });
+      expect(manager.budgetSnapshot().spentMicroUsd).toBeGreaterThanOrEqual(750_000);
+    } finally {
+      for (const socket of sockets) {
+        socket.close();
+      }
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
 });

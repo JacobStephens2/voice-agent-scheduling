@@ -81,9 +81,16 @@ response instead of guessing.
 
 ### Billing period and reset
 
-The billing period is the UTC calendar month (`YYYY-MM`). Spend and
-reservations reset on the 1st at 00:00 UTC; fixed charges re-apply to the
-new period.
+The billing period is the UTC calendar month (`YYYY-MM`). Recorded spend
+resets on the 1st at 00:00 UTC, and fixed charges re-apply to the new
+period. A reservation for a Scheduling call that is still in progress is
+not part of that reset: a live ledger operation that opens the new period
+carries every other in-flight reservation. Hangup that succeeds across the
+boundary settles this call to the observed duration in the new period.
+Hangup that fails or is still pending spends this call's full reservation
+in the new period and stores `call_end_unconfirmed` there. A restart still
+resets the previous period. A reservation left in the current period by a
+crashed process counts as spent.
 
 ### Duration warning and cutoff
 

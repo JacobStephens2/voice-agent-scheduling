@@ -333,9 +333,31 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       };
     }
     if (state.periodId !== billingPeriodId(now())) {
-      // The pause is not monthly spend. A new period keeps it until resume.
+      // A restart has no in-flight Scheduling call. Last period's spend and
+      // reservations reset. The pause is not monthly spend, so it stays.
       state = freshState(state.callEndUnconfirmed);
       save();
+    }
+  };
+
+  // Live calls still hold reservations across the UTC month boundary.
+  // Drop only the call this operation is settling, and carry the rest.
+  const rollLivePeriod = (settlement: {
+    readonly callId?: string;
+    readonly pause?: boolean;
+    readonly spendMicroUsd?: number;
+  }): void => {
+    if (state.periodId === billingPeriodId(now())) {
+      return;
+    }
+    const carried = { ...state.reservations };
+    if (settlement.callId !== undefined) {
+      delete carried[settlement.callId];
+    }
+    state = freshState(settlement.pause ?? state.callEndUnconfirmed);
+    state.reservations = carried;
+    if (settlement.spendMicroUsd !== undefined) {
+      state.spentMicroUsd = settlement.spendMicroUsd;
     }
   };
 
@@ -394,9 +416,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
           detail: "The monthly budget ledger cannot be read.",
         };
       }
-      if (state.periodId !== billingPeriodId(now())) {
-        state = freshState(state.callEndUnconfirmed);
-      }
+      rollLivePeriod({});
       const blocked = pauseReason();
       if (blocked) {
         save();
@@ -420,9 +440,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       if (ledgerUnusable) {
         return 0;
       }
-      if (state.periodId !== billingPeriodId(now())) {
-        state = freshState(state.callEndUnconfirmed);
-      }
+      rollLivePeriod({ callId });
       delete state.reservations[callId];
       const actual = configured
         ? estimateCallCostMicroUsd(durationMs, perMinuteMicroUsd)
@@ -439,13 +457,7 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       const amount = state.reservations[callId] ?? 0;
       const previous = copyState();
       if (state.periodId !== billingPeriodId(now())) {
-        // Other live calls still need their reservations. A fresh period
-        // must not discard them when this call's hangup is unconfirmed.
-        const carried = { ...state.reservations };
-        delete carried[callId];
-        state = freshState(true);
-        state.spentMicroUsd = amount;
-        state.reservations = carried;
+        rollLivePeriod({ callId, pause: true, spendMicroUsd: amount });
       } else {
         state.spentMicroUsd += amount;
         delete state.reservations[callId];
