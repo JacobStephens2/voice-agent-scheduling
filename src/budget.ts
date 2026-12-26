@@ -438,15 +438,9 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       }
       const amount = state.reservations[callId] ?? 0;
       const previous = copyState();
-      const periodId = billingPeriodId(now());
-      if (state.periodId !== periodId) {
-        state = {
-          periodId,
-          fixedMicroUsd,
-          spentMicroUsd: amount,
-          reservations: {},
-          callEndUnconfirmed: true,
-        };
+      if (state.periodId !== billingPeriodId(now())) {
+        state = freshState(true);
+        state.spentMicroUsd = amount;
       } else {
         state.spentMicroUsd += amount;
         delete state.reservations[callId];

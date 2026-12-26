@@ -52,7 +52,7 @@ export interface CallEvidence {
   record(
     outcome: SessionOutcome,
     context: CallEvidenceContext,
-    options?: { readonly estimatedCostMicroUsd?: number },
+    estimatedCost?: { readonly estimatedCostMicroUsd?: number },
   ): void;
   list(): readonly StructuredCallEvidence[];
   compact(now: Date): { removed: number; kept: number };
@@ -78,7 +78,7 @@ export function createCallEvidence(options: {
     record(
       outcome: SessionOutcome,
       context: CallEvidenceContext,
-      options?: { readonly estimatedCostMicroUsd?: number },
+      estimatedCost?: { readonly estimatedCostMicroUsd?: number },
     ): void {
       const error = boundedErrorCategory(outcome.error);
       const reported = typeof outcome.modelReported === "string" ? outcome.modelReported : undefined;
@@ -89,7 +89,7 @@ export function createCallEvidence(options: {
         && PROVIDER_MODEL_ID.test(reported) && PROVIDER_MODEL_ID.test(bounded)
         ? bounded
         : undefined;
-      const suppliedCost = options?.estimatedCostMicroUsd;
+      const suppliedCost = estimatedCost?.estimatedCostMicroUsd;
       const estimatedCostMicroUsd = typeof suppliedCost === "number"
         && Number.isFinite(suppliedCost)
         && suppliedCost >= 0

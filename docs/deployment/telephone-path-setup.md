@@ -89,8 +89,12 @@ new period.
 
 The agent warns briefly about a minute before the limit
 (`CALL_DURATION_WARNING_MS`, default 60000). At the cutoff, the Telephone
-session sends its final notice, ends the call, and records
-`duration_limit_reached`. The session ignores subsequent tool deliveries.
+session sends its final notice and ends the call. When provider hangup
+succeeds, Scheduling call evidence records `duration_limit_reached`. When
+hangup fails or is still pending after 10 seconds, evidence is status
+`failed`, error `call_end_unconfirmed`, and the estimated cost is the spent
+reservation rather than the observed duration. The session ignores
+subsequent tool deliveries.
 An accepted Booking confirmation can still complete its Calendar write
 after the session ends. Startup refuses to run when
 `CALL_DURATION_WARNING_MS` is not shorter than `MAX_CALL_DURATION_MS`.
