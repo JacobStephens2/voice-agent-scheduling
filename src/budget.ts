@@ -439,8 +439,13 @@ export function createBudgetLedger(options: BudgetLedgerOptions = {}): BudgetLed
       const amount = state.reservations[callId] ?? 0;
       const previous = copyState();
       if (state.periodId !== billingPeriodId(now())) {
+        // Other live calls still need their reservations. A fresh period
+        // must not discard them when this call's hangup is unconfirmed.
+        const carried = { ...state.reservations };
+        delete carried[callId];
         state = freshState(true);
         state.spentMicroUsd = amount;
+        state.reservations = carried;
       } else {
         state.spentMicroUsd += amount;
         delete state.reservations[callId];
