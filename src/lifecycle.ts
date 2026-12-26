@@ -109,6 +109,7 @@ const REJECTION_STATUS: Record<WebhookRejectionReason, number> = {
   invalid_payload: 400,
   budget_exhausted: 503,
   budget_unavailable: 503,
+  call_end_unconfirmed: 503,
   recovery_pending: 503,
   restored_state_incomplete: 503,
   operator_paused: 503,
@@ -180,10 +181,17 @@ export function connectProductionRealtimeSocket(
 
 function defaultHangupCall(apiKey: string): (callId: string) => Promise<void> {
   return async (callId: string) => {
-    await fetch(`https://api.x.ai/v1/realtime/calls/${encodeURIComponent(callId)}/hangup`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
+    const response = await fetch(
+      `https://api.x.ai/v1/realtime/calls/${encodeURIComponent(callId)}/hangup`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+      },
+    );
+    await response.body?.cancel();
+    if (!response.ok) {
+      throw new Error("Provider hangup was rejected");
+    }
   };
 }
 
@@ -248,8 +256,36 @@ export function createCallLifecycleManager(
         toolRoundTrips: 0,
         durationMs: 0,
         durationWarningSent: false,
+        hangupSucceeded: false,
         error: COORDINATOR_ERROR_MESSAGE,
       };
+    }
+
+    // Hangup failed or was still pending. Spend the outstanding reservation
+    // and store the pause before releasing the slot and claim. A later
+    // hangup result is not success and does not settle observed duration.
+    if (outcome.hangupSucceeded !== true) {
+      let spent: { stored: boolean; spentMicroUsd: number };
+      try {
+        spent = recovery.spendUnconfirmedCallEnd(allocation.callId);
+      } catch {
+        return;
+      }
+      if (!spent.stored) {
+        return;
+      }
+      allocation.release();
+      recovery.releaseClaim(allocation.callId);
+      try {
+        evidence.record(
+          { ...outcome, status: "failed", error: "call_end_unconfirmed" },
+          allocation,
+          { estimatedCostMicroUsd: spent.spentMicroUsd },
+        );
+      } catch {
+        // The spend and pause are already stored.
+      }
+      return;
     }
 
     allocation.release();
@@ -264,6 +300,7 @@ export function createCallLifecycleManager(
 
   const admissionsStatus = (): AdmissionsStatus => {
     const snapshot = recovery.snapshot();
+    // Recovery and restored-state blocks outrank an unconfirmed-hangup pause.
     if (!snapshot.recovery.admissionAvailable && snapshot.recovery.reason) {
       return { paused: true, reason: snapshot.recovery.reason };
     }
@@ -359,6 +396,7 @@ export function createCallLifecycleManager(
     resumeAdmissions() {
       operatorPaused = false;
       persistOperatorPause(options.dataDir, false);
+      recovery.clearCallEndUnconfirmed();
       return admissionsStatus();
     },
 

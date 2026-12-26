@@ -133,7 +133,7 @@ describe("Telephone session finishes a caught callback failure", () => {
     const closeBooking = vi.fn(() => { throw new Error("Private Appointment cleanup failure"); });
     const hangupCall = vi.fn(() => new Promise<void>(() => {}));
 
-    await expect(runTelephoneSession({
+    const finished = runTelephoneSession({
       callId: "call-listener-failure",
       apiKey: "test-key",
       availabilityTool: createSyntheticAvailabilityTool(),
@@ -143,10 +143,13 @@ describe("Telephone session finishes a caught callback failure", () => {
       },
       connectWebSocket: () => socket,
       hangupCall,
-    })).resolves.toMatchObject({
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(finished).resolves.toMatchObject({
       status: "failed",
       error: "WebSocket error: Cannot register message listener",
       toolRoundTrips: 0,
+      hangupSucceeded: false,
     });
     expect(closeBooking).toHaveBeenCalledTimes(1);
     expect(hangupCall).toHaveBeenCalledExactlyOnceWith("call-listener-failure");

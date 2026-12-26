@@ -39,10 +39,10 @@ curl -fsS -H "Authorization: Bearer $EVIDENCE_TOKEN" \
 ```
 
 `GET /health` reports `admissionsPaused` and, when paused, `pauseReason`
-(`budget_exhausted`, `budget_unavailable`, `recovery_pending`,
-`restored_state_incomplete`, or `operator_paused`). It also reports
-`publicAdmission`, `calendarWrites`, and `calendarSelected`. Operator pause
-and resume:
+(`budget_exhausted`, `budget_unavailable`, `call_end_unconfirmed`,
+`recovery_pending`, `restored_state_incomplete`, or `operator_paused`). It
+also reports `publicAdmission`, `calendarWrites`, and `calendarSelected`.
+Operator pause and resume:
 
 ```bash
 curl -fsS -X POST -H "Authorization: Bearer $EVIDENCE_TOKEN" \
@@ -50,6 +50,11 @@ curl -fsS -X POST -H "Authorization: Bearer $EVIDENCE_TOKEN" \
 curl -fsS -X POST -H "Authorization: Bearer $EVIDENCE_TOKEN" \
   https://scheduler.stephens.page/maintenance/resume
 ```
+
+Resume clears an operator pause and a `call_end_unconfirmed` pause. It does
+not clear `budget_exhausted` or a recovery pause (`recovery_pending` or
+`restored_state_incomplete`). Those recovery blocks take precedence over
+`call_end_unconfirmed`.
 
 ## Retention cleanup
 

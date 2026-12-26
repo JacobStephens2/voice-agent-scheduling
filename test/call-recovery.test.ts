@@ -105,7 +105,12 @@ describe("Scheduling call recovery", () => {
     },
   );
 
-  it.each(["not-json{\n", "{}\n", '{"periodId":"2026-11","spentMicroUsd":"12000000","reservations":{}}\n'])(
+  it.each([
+    "not-json{\n",
+    "{}\n",
+    '{"periodId":"2026-11","spentMicroUsd":"12000000","reservations":{}}\n',
+    '{"periodId":"2026-11","spentMicroUsd":0,"reservations":{},"callEndUnconfirmed":"yes"}\n',
+  ])(
     "preserves an unusable budget and retained records: %s",
     async (original) => {
       const owners = storage();

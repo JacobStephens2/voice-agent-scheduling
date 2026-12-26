@@ -64,25 +64,44 @@ response instead of guessing.
   (`SCHEDULING_MONTHLY_TARGET_MICRO_USD`) before any call is admitted.
 - New admissions pause with a bounded `budget_exhausted` response (and the
   PSTN leg hung up for retry) before the estimated allowance is exhausted.
-- On call end the reservation settles to observed conversation usage.
+- When provider hangup succeeds, the reservation settles to the duration
+  observed at the decision to end the Telephone session. A hangup that fails,
+  or is still pending after 10 seconds, is the exception: the service spends
+  the full outstanding reservation instead of that observed duration, stores
+  a `call_end_unconfirmed` pause in the budget ledger, and only then releases
+  the slot and the one-caller claim. A later hangup result does not replace
+  that spend with observed duration or clear the pause.
 - Accounting persists in `<dataDir>/budget-ledger.json` alongside the
   one-caller claim (`active-call.json`); a restart cannot reset spend or
   reservations. A reservation left by a crashed process counts as spent,
   and its stale caller slot is freed, so the service neither admits two
-  callers nor stays permanently occupied.
+  callers nor stays permanently occupied. A stored `call_end_unconfirmed`
+  pause survives restart and keeps Scheduling call admission paused until
+  maintenance resume.
 
 ### Billing period and reset
 
-The billing period is the UTC calendar month (`YYYY-MM`). Spend and
-reservations reset on the 1st at 00:00 UTC; fixed charges re-apply to the
-new period.
+The billing period is the UTC calendar month (`YYYY-MM`). Recorded spend
+resets on the 1st at 00:00 UTC, and fixed charges re-apply to the new
+period. A reservation for a Scheduling call that is still in progress is
+not part of that reset: a live ledger operation that opens the new period
+carries every other in-flight reservation. Hangup that succeeds across the
+boundary settles this call to the observed duration in the new period.
+Hangup that fails or is still pending spends this call's full reservation
+in the new period and stores `call_end_unconfirmed` there. A restart still
+resets the previous period. A reservation left in the current period by a
+crashed process counts as spent.
 
 ### Duration warning and cutoff
 
 The agent warns briefly about a minute before the limit
 (`CALL_DURATION_WARNING_MS`, default 60000). At the cutoff, the Telephone
-session sends its final notice, ends the call, and records
-`duration_limit_reached`. The session ignores subsequent tool deliveries.
+session sends its final notice and ends the call. When provider hangup
+succeeds, Scheduling call evidence records `duration_limit_reached`. When
+hangup fails or is still pending after 10 seconds, evidence is status
+`failed`, error `call_end_unconfirmed`, and the estimated cost is the spent
+reservation rather than the observed duration. The session ignores
+subsequent tool deliveries.
 An accepted Booking confirmation can still complete its Calendar write
 after the session ends. Startup refuses to run when
 `CALL_DURATION_WARNING_MS` is not shorter than `MAX_CALL_DURATION_MS`.
