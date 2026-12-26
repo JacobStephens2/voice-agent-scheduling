@@ -19,7 +19,7 @@ The inbound phone conversation in which a caller discusses availability and arra
 The realtime control connection for a Scheduling call. It exchanges provider events and scheduling tool messages, owns the duration warning and cutoff, and produces one terminal outcome. Accepted Appointment booking work can continue after it ends.
 
 **Scheduling call admission**:
-The process that validates an incoming Scheduling call delivery, provisionally holds a concurrency slot during readiness, operator pause, and budget checks, and holds that slot for an admitted Scheduling call until it ends.
+The process that validates an incoming Scheduling call delivery, provisionally holds a concurrency slot during readiness, operator pause, and budget checks, and holds that slot for an admitted Scheduling call until provider hangup succeeds.
 
 **Scheduling call recovery**:
 The process-owned protocol that validates restored scheduling state, preserves usage for interrupted Scheduling calls, and reconciles unresolved Appointment ledger identities before new Scheduling calls proceed. It owns the durable active-call claim that identifies an interrupted Scheduling call and releases its place after a restart.

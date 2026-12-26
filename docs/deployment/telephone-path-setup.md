@@ -64,7 +64,10 @@ response instead of guessing.
   (`SCHEDULING_MONTHLY_TARGET_MICRO_USD`) before any call is admitted.
 - New admissions pause with a bounded `budget_exhausted` response (and the
   PSTN leg hung up for retry) before the estimated allowance is exhausted.
-- On call end the reservation settles to observed conversation usage.
+- When provider hangup succeeds, the reservation settles to the duration
+  observed at the decision to end the Telephone session. A hangup that fails,
+  or is still pending after 10 seconds, leaves the reservation and the
+  one-caller claim in place.
 - Accounting persists in `<dataDir>/budget-ledger.json` alongside the
   one-caller claim (`active-call.json`); a restart cannot reset spend or
   reservations. A reservation left by a crashed process counts as spent,

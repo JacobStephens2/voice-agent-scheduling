@@ -229,7 +229,7 @@ describe("scheduling call lifecycle", () => {
     }
   });
 
-  it("hangs up and settles a Telephone session startup failure before recording bounded evidence", async () => {
+  it("records a Telephone session startup failure without releasing when hangup fails", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "scheduling-start-rejection-"));
     const sockets: FakeRealtimeSocket[] = [];
     const hangups: string[] = [];
@@ -278,8 +278,15 @@ describe("scheduling call lifecycle", () => {
       expect(starts).toBe(1);
       expect(sockets).toHaveLength(0);
       expect(hangups).toEqual([callId]);
-      expect(recordingStates).toEqual([{ active: 0, reserved: 0 }]);
-      expect(existsSync(join(dataDir, "active-call.json"))).toBe(false);
+      expect(manager.activeCallCount()).toBe(1);
+      expect(manager.budgetSnapshot().spentMicroUsd).toBe(0);
+      expect(manager.budgetSnapshot().reservedMicroUsd).toBeGreaterThan(0);
+      expect(recordingStates).toEqual([{
+        active: 1,
+        reserved: manager.budgetSnapshot().reservedMicroUsd,
+      }]);
+      expect(existsSync(join(dataDir, "active-call.json"))).toBe(true);
+      expect(manager.admissionsStatus().paused).toBe(false);
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
