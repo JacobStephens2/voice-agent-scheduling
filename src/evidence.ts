@@ -20,6 +20,7 @@ export const OPERATIONAL_ERROR_CATEGORIES = [
   "websocket_failed",
   "tool_failed",
   "coordinator_error",
+  "call_end_unconfirmed",
 ] as const;
 
 export type OperationalErrorCategory = (typeof OPERATIONAL_ERROR_CATEGORIES)[number];
@@ -48,7 +49,11 @@ export interface CallEvidenceContext {
 }
 
 export interface CallEvidence {
-  record(outcome: SessionOutcome, context: CallEvidenceContext): void;
+  record(
+    outcome: SessionOutcome,
+    context: CallEvidenceContext,
+    estimatedCost?: { readonly estimatedCostMicroUsd?: number },
+  ): void;
   list(): readonly StructuredCallEvidence[];
   compact(now: Date): { removed: number; kept: number };
 }
@@ -70,7 +75,11 @@ export function createCallEvidence(options: {
   let latest = latestByCall(rows);
 
   return {
-    record(outcome: SessionOutcome, context: CallEvidenceContext): void {
+    record(
+      outcome: SessionOutcome,
+      context: CallEvidenceContext,
+      estimatedCost?: { readonly estimatedCostMicroUsd?: number },
+    ): void {
       const error = boundedErrorCategory(outcome.error);
       const reported = typeof outcome.modelReported === "string" ? outcome.modelReported : undefined;
       const bounded = reported?.slice(0, MAX_REPORTED_MODEL_LENGTH);
@@ -80,6 +89,12 @@ export function createCallEvidence(options: {
         && PROVIDER_MODEL_ID.test(reported) && PROVIDER_MODEL_ID.test(bounded)
         ? bounded
         : undefined;
+      const suppliedCost = estimatedCost?.estimatedCostMicroUsd;
+      const estimatedCostMicroUsd = typeof suppliedCost === "number"
+        && Number.isFinite(suppliedCost)
+        && suppliedCost >= 0
+        ? Math.round(suppliedCost)
+        : estimateCallCostMicroUsd(outcome.durationMs, perMinuteMicroUsd);
       const record: StructuredCallEvidence = {
         callId: context.callId,
         connectionRoute: DIRECT_SIP_ROUTE,
@@ -91,7 +106,7 @@ export function createCallEvidence(options: {
         ...(modelReported === undefined ? {} : { modelReported }),
         reasoningVerified: outcome.reasoningVerified,
         toolRoundTrips: outcome.toolRoundTrips,
-        estimatedCostMicroUsd: estimateCallCostMicroUsd(outcome.durationMs, perMinuteMicroUsd),
+        estimatedCostMicroUsd,
         durationWarningSent: outcome.durationWarningSent,
         ...(error ? { error } : {}),
         recordedAt: now().toISOString(),
@@ -190,6 +205,9 @@ function boundedErrorCategory(error: string | undefined): OperationalErrorCatego
   }
   if (error.startsWith(COORDINATOR_ERROR_MESSAGE)) {
     return "coordinator_error";
+  }
+  if (error === "call_end_unconfirmed") {
+    return "call_end_unconfirmed";
   }
   return "provider_error";
 }

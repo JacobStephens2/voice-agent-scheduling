@@ -229,19 +229,21 @@ describe("scheduling call lifecycle", () => {
     }
   });
 
-  it("records a Telephone session startup failure without releasing when hangup fails", async () => {
+  it("spends the reservation and pauses admission when startup fails and hangup fails", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "scheduling-start-rejection-"));
     const sockets: FakeRealtimeSocket[] = [];
     const hangups: string[] = [];
-    const recordingStates: Array<{ active: number; reserved: number }> = [];
+    const recordingStates: Array<{ active: number; reserved: number; spent: number }> = [];
     let starts = 0;
     try {
       const evidence = createCallEvidence({
         dataDir,
         now: () => {
+          const budget = manager.budgetSnapshot();
           recordingStates.push({
             active: manager.activeCallCount(),
-            reserved: manager.budgetSnapshot().reservedMicroUsd,
+            reserved: budget.reservedMicroUsd,
+            spent: budget.spentMicroUsd,
           });
           return new Date();
         },
@@ -271,22 +273,26 @@ describe("scheduling call lifecycle", () => {
       });
       expect(await recordedEvidence(() => manager.listEvidence(), callId)).toMatchObject({
         status: "failed",
-        error: "coordinator_error",
+        error: "call_end_unconfirmed",
         durationMs: 0,
         toolRoundTrips: 0,
+        estimatedCostMicroUsd: 1_040_000,
       });
       expect(starts).toBe(1);
       expect(sockets).toHaveLength(0);
       expect(hangups).toEqual([callId]);
-      expect(manager.activeCallCount()).toBe(1);
-      expect(manager.budgetSnapshot().spentMicroUsd).toBe(0);
-      expect(manager.budgetSnapshot().reservedMicroUsd).toBeGreaterThan(0);
-      expect(recordingStates).toEqual([{
-        active: 1,
-        reserved: manager.budgetSnapshot().reservedMicroUsd,
-      }]);
-      expect(existsSync(join(dataDir, "active-call.json"))).toBe(true);
-      expect(manager.admissionsStatus().paused).toBe(false);
+      expect(manager.activeCallCount()).toBe(0);
+      expect(manager.budgetSnapshot()).toMatchObject({
+        reservedMicroUsd: 0,
+        spentMicroUsd: 1_040_000,
+        pauseReason: "call_end_unconfirmed",
+      });
+      expect(recordingStates).toEqual([{ active: 0, reserved: 0, spent: 1_040_000 }]);
+      expect(existsSync(join(dataDir, "active-call.json"))).toBe(false);
+      expect(manager.admissionsStatus()).toEqual({
+        paused: true,
+        reason: "call_end_unconfirmed",
+      });
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }

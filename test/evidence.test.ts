@@ -100,6 +100,7 @@ describe.each(["memory", "durable"])("Scheduling call evidence (%s)", (mode) => 
     ["WebSocket error: private details", "websocket_failed"],
     ["Scheduling tool failed", "tool_failed"],
     ["Coordinator unhandled error: private details", "coordinator_error"],
+    ["call_end_unconfirmed", "call_end_unconfirmed"],
     ["unrecognized provider error with private details", "provider_error"],
   ])("classifies raw error %s as %s", (error, category) => {
     const dataDir = mode === "durable" ? temporaryDirectory() : undefined;
@@ -112,6 +113,14 @@ describe.each(["memory", "durable"])("Scheduling call evidence (%s)", (mode) => 
       expect(createCallEvidence({ dataDir }).list()).toEqual([expected]);
       expect(JSON.parse(readFileSync(join(dataDir, OPERATIONAL_RECORDS_FILE), "utf8"))).toEqual(expected);
     }
+  });
+
+  it("records an explicit estimated cost instead of the duration estimate", () => {
+    const dataDir = mode === "durable" ? temporaryDirectory() : undefined;
+    const evidence = createCallEvidence({ dataDir, now: () => NOW });
+    evidence.record(OUTCOME, CONTEXT, { estimatedCostMicroUsd: 750_000 });
+    expect(evidence.list()[0]?.estimatedCostMicroUsd).toBe(750_000);
+    expect(evidence.list()[0]?.durationMs).toBe(12_000);
   });
 
   it.each([

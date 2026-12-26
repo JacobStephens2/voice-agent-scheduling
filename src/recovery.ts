@@ -7,6 +7,7 @@ import {
   type BudgetLedgerOptions,
   type BudgetReserveResult,
   type BudgetSnapshot,
+  type UnconfirmedCallEndSpend,
 } from "./budget.js";
 import type { AppointmentLedger } from "./calendar/appointment-ledger.js";
 import type { CallEvidence } from "./evidence.js";
@@ -31,6 +32,9 @@ export interface CallRecovery {
   beforeAdmission(): Promise<RecoveryAssessment>;
   reserve(callId: string): BudgetReserveResult;
   settle(callId: string, durationMs: number): number;
+  spendUnconfirmedCallEnd(callId: string): UnconfirmedCallEndSpend;
+  releaseClaim(callId: string): void;
+  clearCallEndUnconfirmed(): boolean;
   snapshot(): CallRecoverySnapshot;
 }
 
@@ -230,6 +234,17 @@ export function createCallRecovery(options: CallRecoveryOptions): CallRecovery {
         clearActiveCallClaim(dataDir, callId);
       }
       return budget.settle(callId, durationMs);
+    },
+    spendUnconfirmedCallEnd(callId) {
+      return budget.spendOutstandingReservation(callId);
+    },
+    releaseClaim(callId) {
+      if (dataDir) {
+        clearActiveCallClaim(dataDir, callId);
+      }
+    },
+    clearCallEndUnconfirmed() {
+      return budget.clearCallEndUnconfirmed();
     },
     snapshot() {
       return {

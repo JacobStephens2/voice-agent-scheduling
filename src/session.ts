@@ -65,8 +65,8 @@ export interface SessionOutcome {
   readonly durationMs: number;
   readonly durationWarningSent: boolean;
   /**
-   * Provider hangup resolved within the fixed session-timer bound.
-   * Absent means the session did not confirm hangup, so admission must not release.
+   * True only when provider hangup resolved within the fixed session-timer bound.
+   * False means hangup failed or was still pending. A later result is not success.
    */
   readonly hangupSucceeded?: boolean;
   readonly error?: string;

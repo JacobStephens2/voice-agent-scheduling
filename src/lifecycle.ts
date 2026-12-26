@@ -109,6 +109,7 @@ const REJECTION_STATUS: Record<WebhookRejectionReason, number> = {
   invalid_payload: 400,
   budget_exhausted: 503,
   budget_unavailable: 503,
+  call_end_unconfirmed: 503,
   recovery_pending: 503,
   restored_state_incomplete: 503,
   operator_paused: 503,
@@ -260,13 +261,29 @@ export function createCallLifecycleManager(
       };
     }
 
-    // A failed or still-pending hangup is not success. Leave the slot, claim,
-    // and reservation in place. Spending that reservation is a later ticket.
+    // Hangup failed or was still pending. Spend the outstanding reservation
+    // and store the pause before releasing the slot and claim. A later
+    // hangup result is not success and does not settle observed duration.
     if (outcome.hangupSucceeded !== true) {
+      let spent: { stored: boolean; spentMicroUsd: number };
       try {
-        evidence.record(outcome, allocation);
+        spent = recovery.spendUnconfirmedCallEnd(allocation.callId);
       } catch {
-        // The hold stays even when the operational record cannot be written.
+        return;
+      }
+      if (!spent.stored) {
+        return;
+      }
+      allocation.release();
+      recovery.releaseClaim(allocation.callId);
+      try {
+        evidence.record(
+          { ...outcome, status: "failed", error: "call_end_unconfirmed" },
+          allocation,
+          { estimatedCostMicroUsd: spent.spentMicroUsd },
+        );
+      } catch {
+        // The spend and pause are already stored.
       }
       return;
     }
@@ -283,6 +300,7 @@ export function createCallLifecycleManager(
 
   const admissionsStatus = (): AdmissionsStatus => {
     const snapshot = recovery.snapshot();
+    // Recovery and restored-state blocks outrank an unconfirmed-hangup pause.
     if (!snapshot.recovery.admissionAvailable && snapshot.recovery.reason) {
       return { paused: true, reason: snapshot.recovery.reason };
     }
@@ -378,6 +396,7 @@ export function createCallLifecycleManager(
     resumeAdmissions() {
       operatorPaused = false;
       persistOperatorPause(options.dataDir, false);
+      recovery.clearCallEndUnconfirmed();
       return admissionsStatus();
     },
 
