@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AdmissionResult } from "./admission.js";
 import {
   BUDGET_LEDGER_FILE,
   budgetLedgerFileState,
@@ -7,11 +8,11 @@ import {
   type BudgetLedgerOptions,
   type BudgetReserveResult,
   type BudgetSnapshot,
-  type UnconfirmedCallEndSpend,
 } from "./budget.js";
 import type { AppointmentLedger } from "./calendar/appointment-ledger.js";
 import type { CallEvidence } from "./evidence.js";
 import { runRetentionCleanup } from "./maintenance.js";
+import type { SessionOutcome } from "./session.js";
 
 export type RecoveryBlockReason = "recovery_pending" | "restored_state_incomplete";
 
@@ -31,9 +32,10 @@ export interface CallRecoverySnapshot {
 export interface CallRecovery {
   beforeAdmission(): Promise<RecoveryAssessment>;
   reserve(callId: string): BudgetReserveResult;
-  settle(callId: string, durationMs: number): number;
-  spendUnconfirmedCallEnd(callId: string): UnconfirmedCallEndSpend;
-  releaseClaim(callId: string): void;
+  finishAdmittedCall(
+    allocation: Extract<AdmissionResult, { admitted: true }>,
+    outcome: SessionOutcome,
+  ): void;
   clearCallEndUnconfirmed(): boolean;
   snapshot(): CallRecoverySnapshot;
 }
@@ -229,18 +231,37 @@ export function createCallRecovery(options: CallRecoveryOptions): CallRecovery {
       }
       return result;
     },
-    settle(callId, durationMs) {
-      if (dataDir) {
-        clearActiveCallClaim(dataDir, callId);
-      }
-      return budget.settle(callId, durationMs);
-    },
-    spendUnconfirmedCallEnd(callId) {
-      return budget.spendOutstandingReservation(callId);
-    },
-    releaseClaim(callId) {
-      if (dataDir) {
-        clearActiveCallClaim(dataDir, callId);
+    finishAdmittedCall(allocation, outcome) {
+      const { callId } = allocation;
+      const release = () => {
+        allocation.release();
+        if (dataDir) {
+          clearActiveCallClaim(dataDir, callId);
+        }
+      };
+
+      try {
+        if (outcome.hangupSucceeded === true) {
+          release();
+          budget.settle(callId, outcome.durationMs);
+          evidence.record(outcome, allocation);
+          return;
+        }
+
+        // Keep the slot and claim until the spend and pause are stored together.
+        const spent = budget.spendOutstandingReservation(callId);
+        if (!spent.stored) {
+          return;
+        }
+        release();
+        evidence.record(
+          { ...outcome, status: "failed", error: "call_end_unconfirmed" },
+          allocation,
+          { estimatedCostMicroUsd: spent.spentMicroUsd },
+        );
+      } catch {
+        // Never retry accounting after a recording failure. Restart accounts
+        // for any reservation still outstanding in durable storage.
       }
     },
     clearCallEndUnconfirmed() {
