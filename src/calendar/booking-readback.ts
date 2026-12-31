@@ -188,9 +188,15 @@ function retainTranscriptFragment(
   if (isDoneTranscript && fragment === held.acceptedCeilingEdit) {
     return held;
   }
+  if (isDoneTranscript && isSameSpeech(held.text, fragment)) {
+    return withConfirmedJoins(held);
+  }
 
+  const isNextWord = !isDoneTranscript && isOneWordAtMost(fragment);
   const suffix = held.containmentSuffix;
-  const wholeTextOffset = fragment.indexOf(held.text);
+  const heldTextOffset = fragment.indexOf(held.text);
+  // " Johnson" continues "John". It is not a longer copy of it.
+  const wholeTextOffset = isNextWord && heldTextOffset > 0 ? -1 : heldTextOffset;
   const replacesSuffix = suffix !== undefined && wholeTextOffset === -1 && fragment.includes(suffix);
   const prefixLength = replacesSuffix ? held.text.length - suffix.length : held.text.length;
   const appendOverLimit = prefixLength + fragment.length > READBACK_TRANSCRIPT_LIMIT;
@@ -223,10 +229,11 @@ function retainTranscriptFragment(
   const prefixJoins = replacesSuffix
     ? held.repeatedJoins.filter((join) => join.index + join.additionLength <= prefixLength)
     : held.repeatedJoins;
+  const restatesHeldText = copiesHeldText && !isNextWord;
   return {
     ...held,
     text: held.text.slice(0, prefixLength) + fragment,
-    repeatedJoins: replacesSuffix || acceptAsSmallEdit || copiesHeldText
+    repeatedJoins: replacesSuffix || acceptAsSmallEdit || restatesHeldText
       ? [...prefixJoins, {
           index: prefixLength,
           additionLength: fragment.length,
@@ -235,6 +242,24 @@ function retainTranscriptFragment(
       : prefixJoins,
     containmentSuffix: replacesSuffix || (acceptAsSmallEdit && wholeTextOffset !== -1) ? fragment : undefined,
   };
+}
+
+/**
+ * Speech repeats its own words, as in "two PM to two thirty PM", so a repeated
+ * piece of at most one word is the next piece of speech, not a restatement.
+ */
+function isOneWordAtMost(fragment: string): boolean {
+  return !/\S\s+\S/u.test(fragment);
+}
+
+/** Outer whitespace cannot open or close a field, so it does not count. */
+function isSameSpeech(left: string, right: string): boolean {
+  return left.trim() === right.trim();
+}
+
+/** One unbroken transcript of the same speech shows that every join was spoken. */
+function withConfirmedJoins(held: HeldTranscript): HeldTranscript {
+  return held.repeatedJoins.length ? { ...held, repeatedJoins: [] } : held;
 }
 
 /**
@@ -369,12 +394,14 @@ function assessCompletedResponse(
   handleId: symbol,
   responseId: string,
   response: unknown,
-  streamed: HeldTranscript = EMPTY_TRANSCRIPT,
+  streamedDeltas: HeldTranscript = EMPTY_TRANSCRIPT,
 ): ReadbackState {
-  if (streamed.overLimit) return uncovered(target.patterns);
+  if (streamedDeltas.overLimit) return uncovered(target.patterns);
   const payload = completedPayloadTranscript(response);
   if (payload.overLimit) return uncovered(target.patterns);
 
+  const payloadConfirms = payload.repeatedJoins.length === 0 && isSameSpeech(streamedDeltas.text, payload.text);
+  const streamed = payloadConfirms ? withConfirmedJoins(streamedDeltas) : streamedDeltas;
   const sources = [streamed, payload].filter((source) => source.text.trim().length > 0);
   const eligible = uncontainedSources(sources);
   const itemIds = new Set<string>();
@@ -421,7 +448,7 @@ function containsField(
     const end = match.index + spoken.length;
     if (
       (!accepts || accepts(spoken, witness.text.slice(0, match.index), witness.text.slice(end))) &&
-      !repeatedJoinBlocksMatch(witness.text, match.index, spoken.length, witness.repeatedJoins)
+      !repeatedJoinBlocksMatch(match.index, spoken.length, witness.repeatedJoins)
     ) {
       return true;
     }
@@ -431,43 +458,23 @@ function containsField(
 
 /**
  * Matches that start inside an exact copy must be witnessed in the earlier text.
- * At the leading edge, neither a copy nor an edited restatement opens a
- * field. A crossing match counts when one repeated code point finishes it.
+ * Neither a copy nor an edited restatement opens a field at its leading edge
+ * or finishes one that began before it.
  */
 function repeatedJoinBlocksMatch(
-  transcript: string,
   at: number,
   fieldLength: number,
   joins: readonly RepeatedFragmentJoin[],
 ): boolean {
   const end = at + fieldLength;
   for (const join of joins) {
-    if (join.additionLength <= 0 || join.index < 0 || join.index > transcript.length) {
-      continue;
-    }
-    const additionEnd = join.index + join.additionLength;
-    if (at === join.index || (join.kind === "copy" && at > join.index && at < additionEnd)) {
+    const startsInside = at > join.index && at < join.index + join.additionLength;
+    const crossesInto = at < join.index && end > join.index;
+    if (at === join.index || crossesInto || (join.kind === "copy" && startsInside)) {
       return true;
-    }
-    if (at < join.index && end > join.index) {
-      const addition = transcript.slice(join.index, additionEnd);
-      if (!(isSingleCodePoint(addition) && end === additionEnd)) {
-        return true;
-      }
     }
   }
   return false;
-}
-
-function isSingleCodePoint(text: string): boolean {
-  if (text.length === 0 || text.length > 2) {
-    return false;
-  }
-  const point = text.codePointAt(0);
-  if (point === undefined || (point >= 0xd800 && point <= 0xdfff)) {
-    return false;
-  }
-  return String.fromCodePoint(point) === text;
 }
 
 interface FieldPattern {
