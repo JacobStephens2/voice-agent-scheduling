@@ -261,41 +261,7 @@ export function createCallLifecycleManager(
       };
     }
 
-    // Hangup failed or was still pending. Spend the outstanding reservation
-    // and store the pause before releasing the slot and claim. A later
-    // hangup result is not success and does not settle observed duration.
-    if (outcome.hangupSucceeded !== true) {
-      let spent: { stored: boolean; spentMicroUsd: number };
-      try {
-        spent = recovery.spendUnconfirmedCallEnd(allocation.callId);
-      } catch {
-        return;
-      }
-      if (!spent.stored) {
-        return;
-      }
-      allocation.release();
-      recovery.releaseClaim(allocation.callId);
-      try {
-        evidence.record(
-          { ...outcome, status: "failed", error: "call_end_unconfirmed" },
-          allocation,
-          { estimatedCostMicroUsd: spent.spentMicroUsd },
-        );
-      } catch {
-        // The spend and pause are already stored.
-      }
-      return;
-    }
-
-    allocation.release();
-    try {
-      recovery.settle(allocation.callId, outcome.durationMs);
-      evidence.record(outcome, allocation);
-    } catch {
-      // Make a single settlement attempt. Recovery accounts for any
-      // outstanding durable reservation after a restart.
-    }
+    recovery.finishAdmittedCall(allocation, outcome);
   }
 
   const admissionsStatus = (): AdmissionsStatus => {

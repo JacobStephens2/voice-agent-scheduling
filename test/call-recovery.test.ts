@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { createAppointmentLedger, type AppointmentLedger } from "../src/calendar
 import { OPERATIONAL_RECORDS_FILE, createCallEvidence, type CallEvidence } from "../src/evidence.js";
 import { BUDGET_LEDGER_FILE } from "../src/budget.js";
 import { createCallRecovery } from "../src/recovery.js";
+import type { SessionOutcome } from "../src/session.js";
 
 const NOW = new Date("2026-11-15T15:00:00.000Z");
 const directories: string[] = [];
@@ -35,24 +36,35 @@ function appointment(ledger: AppointmentLedger, status: "pending" | "failed" = "
 }
 
 function oldEvidence(evidence: CallEvidence) {
-  evidence.record({
-    callId: "call-old",
-    status: "completed",
-    durationMs: 60_000,
-    toolRoundTrips: 0,
-    durationWarningSent: false,
-  }, {
-    callId: "call-old",
+  evidence.record(outcome("call-old"), allocation("call-old"));
+}
+
+function allocation(callId: string, release = () => {}) {
+  return {
+    admitted: true as const,
+    callId,
     callerNumber: "+15551239876",
     calledNumber: "+18005550199",
-  });
+    release,
+  };
+}
+
+function outcome(callId: string, hangupSucceeded = true): SessionOutcome {
+  return {
+    callId,
+    status: "completed",
+    durationMs: 60_000,
+    toolRoundTrips: 1,
+    durationWarningSent: false,
+    hangupSucceeded,
+  };
 }
 
 function pendingStorage() {
   const owners = storage();
   const recovery = createCallRecovery(owners);
   recovery.reserve("call-seed");
-  recovery.settle("call-seed", 0);
+  recovery.finishAdmittedCall(allocation("call-seed"), { ...outcome("call-seed"), durationMs: 0 });
   appointment(owners.ledger);
   return owners;
 }
@@ -64,6 +76,201 @@ afterEach(() => {
 });
 
 describe("Scheduling call recovery", () => {
+  it("releases the slot and claim before settling a failed session with confirmed hangup", () => {
+    const owners = storage();
+    const claim = join(owners.dataDir, "active-call.json");
+    const events: { step: string; claimed: boolean; spent?: number }[] = [];
+    const call = allocation("call-failed", () => {
+      events.push({ step: "release", claimed: existsSync(claim) });
+    });
+    const evidence = createCallEvidence({
+      perMinuteMicroUsd: 50_000,
+      now: () => {
+        events.push({
+          step: "record",
+          claimed: existsSync(claim),
+          spent: recovery.snapshot().budget.spentMicroUsd,
+        });
+        return NOW;
+      },
+    });
+    const recovery = createCallRecovery({
+      ...owners,
+      evidence,
+      budget: {
+        now: () => {
+          events.push({ step: "settle", claimed: existsSync(claim) });
+          return NOW;
+        },
+      },
+    });
+    recovery.reserve(call.callId);
+    events.length = 0;
+    recovery.finishAdmittedCall(call, {
+      ...outcome(call.callId),
+      status: "failed",
+      error: "WebSocket error",
+    });
+
+    expect(events).toEqual([
+      { step: "release", claimed: true },
+      { step: "settle", claimed: false },
+      { step: "record", claimed: false, spent: 83_200 },
+    ]);
+    expect(evidence.list()).toMatchObject([{
+      callId: call.callId,
+      status: "failed",
+      error: "websocket_failed",
+      estimatedCostMicroUsd: 50_000,
+      recordedAt: NOW.toISOString(),
+    }]);
+  });
+
+  it("stores the full spend and pause before release when hangup success is absent", () => {
+    const owners = storage();
+    const claim = join(owners.dataDir, "active-call.json");
+    const atRelease: { claim: string; ledger: string }[] = [];
+    const claimedAtRecord: boolean[] = [];
+    const call = allocation("call-cutoff", () => {
+      atRelease.push({
+        claim: readFileSync(claim, "utf8"),
+        ledger: readFileSync(join(owners.dataDir, BUDGET_LEDGER_FILE), "utf8"),
+      });
+    });
+    const evidence = createCallEvidence({
+      now: () => {
+        claimedAtRecord.push(existsSync(claim));
+        return NOW;
+      },
+    });
+    const recovery = createCallRecovery({ ...owners, evidence });
+    recovery.reserve(call.callId);
+    recovery.finishAdmittedCall(call, {
+      ...outcome(call.callId),
+      hangupSucceeded: undefined,
+      durationMs: 600_000,
+      durationWarningSent: true,
+      error: "duration_limit_reached",
+    });
+
+    expect(atRelease).toHaveLength(1);
+    expect(JSON.parse(atRelease[0]!.claim).callId).toBe(call.callId);
+    const stored = JSON.parse(atRelease[0]!.ledger);
+    expect(stored).toMatchObject({ spentMicroUsd: 1_040_000, callEndUnconfirmed: true });
+    expect(stored.reservations).toEqual({});
+    expect(claimedAtRecord).toEqual([false]);
+    expect(evidence.list()).toMatchObject([{
+      callId: call.callId,
+      status: "failed",
+      error: "call_end_unconfirmed",
+      durationMs: 600_000,
+      durationWarningSent: true,
+      estimatedCostMicroUsd: 1_040_000,
+    }]);
+    const restarted = createCallRecovery(owners);
+    expect(restarted.snapshot().budget).toMatchObject({
+      spentMicroUsd: 1_040_000,
+      reservedMicroUsd: 0,
+      pauseReason: "call_end_unconfirmed",
+    });
+    expect(restarted.clearCallEndUnconfirmed()).toBe(true);
+    expect(restarted.reserve("call-next").admitted).toBe(true);
+  });
+
+  it.each([true, false])(
+    "charges a reservation once on restart after a budget clock exception (hangupSucceeded=%s)",
+    (confirmed) => {
+      const owners = storage();
+      let failNextRead = false;
+      const now = () => {
+        if (failNextRead) {
+          failNextRead = false;
+          throw new Error("budget clock unavailable");
+        }
+        return NOW;
+      };
+      const recovery = createCallRecovery({ ...owners, budget: { now } });
+      let releases = 0;
+      const call = allocation("call-clock", () => { releases += 1; });
+      recovery.reserve(call.callId);
+      failNextRead = true;
+      recovery.finishAdmittedCall(call, outcome(call.callId, confirmed));
+
+      expect(releases).toBe(confirmed ? 1 : 0);
+      expect(existsSync(join(owners.dataDir, "active-call.json"))).toBe(!confirmed);
+      expect(owners.evidence.list()).toEqual([]);
+      expect(recovery.snapshot().budget).toMatchObject({
+        spentMicroUsd: 0, reservedMicroUsd: 1_040_000, admissionsPaused: false,
+      });
+      const restarted = createCallRecovery(owners);
+      expect(restarted.snapshot().recoveredStaleAdmissions).toEqual(confirmed ? [] : [call.callId]);
+      expect(restarted.snapshot().budget).toMatchObject({
+        spentMicroUsd: 1_040_000, reservedMicroUsd: 0,
+      });
+      expect(createCallRecovery(owners).snapshot().budget.spentMicroUsd).toBe(1_040_000);
+    },
+  );
+
+  it("holds the allocation and reservation when the spend and pause write fails", () => {
+    const owners = storage();
+    const recovery = createCallRecovery(owners);
+    let released = false;
+    const call = allocation("call-held", () => { released = true; });
+    recovery.reserve(call.callId);
+    const ledger = join(owners.dataDir, BUDGET_LEDGER_FILE);
+    const before = readFileSync(ledger);
+    chmodSync(ledger, 0o400);
+    recovery.finishAdmittedCall(call, outcome(call.callId, false));
+    chmodSync(ledger, 0o600);
+
+    expect(released).toBe(false);
+    expect(owners.evidence.list()).toEqual([]);
+    expect(readFileSync(ledger)).toEqual(before);
+    expect(recovery.snapshot().budget).toMatchObject({
+      spentMicroUsd: 0, reservedMicroUsd: 1_040_000, admissionsPaused: false,
+    });
+    expect(createCallRecovery(owners).snapshot()).toMatchObject({
+      recoveredStaleAdmissions: [call.callId],
+      budget: { spentMicroUsd: 1_040_000, reservedMicroUsd: 0 },
+    });
+  });
+
+  it.each([true, false])(
+    "keeps completed accounting after a single failed evidence append (hangupSucceeded=%s)",
+    (confirmed) => {
+      const owners = storage();
+      let attempts = 0;
+      const evidence = createCallEvidence({
+        dataDir: owners.dataDir,
+        now: () => {
+          attempts += 1;
+          return NOW;
+        },
+      });
+      const recovery = createCallRecovery({ ...owners, evidence });
+      let releases = 0;
+      const call = allocation("call-append", () => { releases += 1; });
+      recovery.reserve(call.callId);
+      const path = join(owners.dataDir, OPERATIONAL_RECORDS_FILE);
+      rmSync(path);
+      mkdirSync(path);
+      recovery.finishAdmittedCall(call, outcome(call.callId, confirmed));
+      rmSync(path, { recursive: true });
+
+      expect(attempts).toBe(1);
+      expect(evidence.list()).toEqual([]);
+      expect(releases).toBe(1);
+      expect(existsSync(join(owners.dataDir, "active-call.json"))).toBe(false);
+      const expected = {
+        spentMicroUsd: confirmed ? 83_200 : 1_040_000,
+        reservedMicroUsd: 0,
+        admissionsPaused: !confirmed,
+      };
+      expect(recovery.snapshot().budget).toMatchObject(expected);
+      expect(createCallRecovery(owners).snapshot().budget).toMatchObject(expected);
+    },
+  );
+
   it("admits calls in an entirely fresh durable directory", async () => {
     const recovery = createCallRecovery(storage());
 
@@ -74,7 +281,7 @@ describe("Scheduling call recovery", () => {
     });
     expect(recovery.reserve("call-fresh").admitted).toBe(true);
     expect(recovery.snapshot().budget.reservedMicroUsd).toBe(1_040_000);
-    expect(recovery.settle("call-fresh", 60_000)).toBe(83_200);
+    recovery.finishAdmittedCall(allocation("call-fresh"), outcome("call-fresh"));
     expect(recovery.snapshot().budget.spentMicroUsd).toBe(83_200);
   });
 
@@ -197,7 +404,7 @@ describe("Scheduling call recovery", () => {
     expect(again.snapshot().budget.spentMicroUsd).toBe(1_040_000);
     expect(again.snapshot().recoveredStaleAdmissions).toEqual([]);
     again.reserve("call-live");
-    expect(again.settle("call-live", 60_000)).toBe(83_200);
+    again.finishAdmittedCall(allocation("call-live"), outcome("call-live"));
     expect(existsSync(claimPath)).toBe(false);
     expect(again.snapshot().budget).toMatchObject({ spentMicroUsd: 1_123_200, reservedMicroUsd: 0 });
   });
@@ -212,19 +419,23 @@ describe("Scheduling call recovery", () => {
     expect(existsSync(join(owners.dataDir, "active-call.json"))).toBe(false);
   });
 
-  it("clears only a matching claim before settling usage", () => {
+  it.each([true, false])("preserves another call's claim and reservation (hangupSucceeded=%s)", (confirmed) => {
     const owners = storage();
     const recovery = createCallRecovery(owners);
     recovery.reserve("call-first");
     recovery.reserve("call-second");
     const claimPath = join(owners.dataDir, "active-call.json");
     const secondClaim = readFileSync(claimPath, "utf8");
-    recovery.settle("call-first", 60_000);
+    recovery.finishAdmittedCall(allocation("call-first"), outcome("call-first", confirmed));
     expect(readFileSync(claimPath, "utf8")).toBe(secondClaim);
-    expect(recovery.snapshot().budget).toMatchObject({ spentMicroUsd: 83_200, reservedMicroUsd: 1_040_000 });
-    recovery.settle("call-second", 60_000);
+    expect(recovery.snapshot().budget).toMatchObject({
+      spentMicroUsd: confirmed ? 83_200 : 1_040_000, reservedMicroUsd: 1_040_000,
+    });
+    recovery.finishAdmittedCall(allocation("call-second"), outcome("call-second"));
     expect(existsSync(claimPath)).toBe(false);
-    expect(recovery.snapshot().budget).toMatchObject({ spentMicroUsd: 166_400, reservedMicroUsd: 0 });
+    expect(recovery.snapshot().budget).toMatchObject({
+      spentMicroUsd: confirmed ? 166_400 : 1_123_200, reservedMicroUsd: 0,
+    });
   });
 
   it("keeps claim I/O best effort", () => {
@@ -232,7 +443,8 @@ describe("Scheduling call recovery", () => {
     mkdirSync(join(owners.dataDir, "active-call.json"));
     const recovery = createCallRecovery(owners);
     expect(recovery.reserve("call-live").admitted).toBe(true);
-    expect(recovery.settle("call-live", 60_000)).toBe(83_200);
+    recovery.finishAdmittedCall(allocation("call-live"), outcome("call-live"));
+    expect(recovery.snapshot().budget.spentMicroUsd).toBe(83_200);
     expect(recovery.snapshot().budget.reservedMicroUsd).toBe(0);
   });
 
@@ -368,8 +580,9 @@ describe("Scheduling call recovery", () => {
     });
     expect((await recovery.beforeAdmission()).admissionAvailable).toBe(true);
     recovery.reserve("call-memory");
-    recovery.settle("call-memory", 60_000);
-    expect(owners.evidence.list()).toHaveLength(1);
+    recovery.finishAdmittedCall(allocation("call-memory"), outcome("call-memory"));
+    expect(createCallEvidence({ dataDir: owners.dataDir }).list().map((row) => row.callId))
+      .toEqual(["call-seed", "call-old", "call-memory"]);
     expect(owners.ledger.unresolvedOperations()).toHaveLength(1);
     expect(readFileSync(claimPath, "utf8")).toBe('{"callId":"other-process"}');
     expect(existsSync(join(owners.dataDir, BUDGET_LEDGER_FILE))).toBe(false);
