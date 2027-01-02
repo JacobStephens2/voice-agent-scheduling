@@ -58,14 +58,14 @@ export interface SchedulingServer {
   stop(): Promise<void>;
 }
 
-function headerValue(value: string | string[] | undefined): string | undefined {
+export function headerValue(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) {
     return value[0];
   }
   return value;
 }
 
-function evidenceAuthorized(req: http.IncomingMessage, token: string): boolean {
+export function evidenceAuthorized(req: http.IncomingMessage, token: string): boolean {
   const header = headerValue(req.headers.authorization);
   const presented = header?.startsWith("Bearer ")
     ? header.slice("Bearer ".length)
@@ -85,7 +85,7 @@ function evidenceAuthorized(req: http.IncomingMessage, token: string): boolean {
 // any honest SIP header set and is the most this process will buffer.
 export const SIP_WEBHOOK_BODY_CEILING_BYTES = 64 * 1024;
 
-class PayloadTooLargeError extends Error {
+export class PayloadTooLargeError extends Error {
   constructor() {
     super("payload_too_large");
     this.name = "PayloadTooLargeError";
@@ -103,7 +103,7 @@ function declaredBodyExceedsCeiling(req: http.IncomingMessage, ceiling: number):
 
 // The route calls this after readBody rejects. 413 is written before the
 // socket is destroyed, and the oversized chunks are already dropped.
-function refuseOversizedBody(
+export function refuseOversizedBody(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   statusCode: number,
@@ -120,7 +120,7 @@ function refuseOversizedBody(
   req.destroy();
 }
 
-function readBody(
+export function readBody(
   req: http.IncomingMessage,
   ceiling = SIP_WEBHOOK_BODY_CEILING_BYTES,
 ): Promise<string> {
@@ -180,7 +180,7 @@ function readBody(
   });
 }
 
-function json(res: http.ServerResponse, statusCode: number, body: unknown): void {
+export function json(res: http.ServerResponse, statusCode: number, body: unknown): void {
   res.writeHead(statusCode, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 }

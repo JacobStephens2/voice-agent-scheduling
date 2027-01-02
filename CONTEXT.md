@@ -56,3 +56,18 @@ The scheduling agent's complete spoken repetition of the current Appointment pro
 **Appointment ledger**:
 The scheduler's durable record of each attempt to create an appointment and its outcome. It holds identities, start time, status and a salted callback-number hash, never caller speech, names or raw numbers.
 _Avoid_: Booking store
+
+## Trip line language
+
+The trip line is a separate service in this repository. It does not book Appointments.
+
+**Trip line**:
+The separate phone line on which a caller plans a group trip and hears an estimated price during the call.
+
+**Trip planner**:
+The private module that supplies every date, place and price the Trip line says. It is not in this repository.
+_Avoid_: Pricing engine, quote bot
+
+**Trip record**:
+A plan the caller agreed to, or a request for a call back, kept for a person to finish. It holds the caller's name and contact, never speech.
+_Avoid_: Booking, lead

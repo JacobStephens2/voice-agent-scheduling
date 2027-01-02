@@ -31,7 +31,14 @@ export interface BookingReconciliation {
 
 export interface BookingTool {
   definitions(): readonly ToolDefinition[];
-  openCall(options: { callId: string; referenceTime?: Date }): BookingCall;
+  openCall(options: {
+    callId: string;
+    referenceTime?: Date;
+    /** Supplied only to a line with its own CallScript. */
+    callerNumber?: string;
+    /** Supplied only to a line with its own CallScript. */
+    notify?: (text: string, options: { speak: boolean }) => void;
+  }): BookingCall;
   reconcileUnresolvedOperations?(): Promise<readonly BookingReconciliation[]>;
 }
 
@@ -42,6 +49,16 @@ export interface BookingCall {
   ): unknown | Promise<unknown>;
   observe(event: Readonly<Record<string, unknown>>): void;
   close(): void;
+}
+
+/** What a line other than the scheduling line tells the voice model. */
+export interface CallScript {
+  instructions(options: { now: Date; maxDurationMs: number }): string;
+  /** Asks the provider for text of the caller's speech, held in memory by the call's tool. */
+  readonly inputTranscriptionModel?: string;
+  /** Said to the model shortly before, and at, the duration limit. */
+  readonly warningNotice: string;
+  readonly limitNotice: string;
 }
 
 export interface RealtimeSocket {
@@ -170,8 +187,9 @@ function websocketFailure(error: unknown, prefix = "WebSocket error"): string {
 }
 
 function sessionUpdatePayload(
-  availabilityTool: AvailabilityTool,
+  availabilityTool: AvailabilityTool | undefined,
   booking: BookingTool | undefined,
+  script: CallScript | undefined,
   maxDurationMs: number,
   now: Date,
 ): string {
@@ -186,11 +204,19 @@ function sessionUpdatePayload(
         prefix_padding_ms: 300,
         silence_duration_ms: 200,
       },
-      // Omit audio.input.transcription. xAI emits live input transcripts
-      // only when audio.input.transcription.model is set; this service
-      // never stores speech, transcripts, or recordings.
-      instructions: sessionInstructions(booking, maxDurationMs, now),
-      tools: [availabilityTool.definition(), ...(booking?.definitions() ?? [])],
+      // The scheduling line omits audio.input.transcription. xAI emits live
+      // input transcripts only when audio.input.transcription.model is set;
+      // this service never stores speech, transcripts, or recordings.
+      ...(script?.inputTranscriptionModel
+        ? { audio: { input: { transcription: { model: script.inputTranscriptionModel } } } }
+        : {}),
+      instructions: script
+        ? script.instructions({ now, maxDurationMs })
+        : sessionInstructions(booking, maxDurationMs, now),
+      tools: [
+        ...(availabilityTool ? [availabilityTool.definition()] : []),
+        ...(booking?.definitions() ?? []),
+      ],
     },
   });
 }
@@ -304,8 +330,11 @@ function hangupSucceededWithinBound(
 export function runTelephoneSession(options: {
   callId: string;
   apiKey: string;
-  availabilityTool: AvailabilityTool;
+  availabilityTool?: AvailabilityTool;
   booking?: BookingTool;
+  script?: CallScript;
+  /** Passed to the call's tool only when the line has its own script. */
+  callerNumber?: string;
   connectWebSocket: ConnectWebSocket;
   hangupCall?: (callId: string) => Promise<void>;
   referenceTime?: Date;
@@ -343,7 +372,7 @@ export function runTelephoneSession(options: {
         try {
           socket?.send(
             durationNoticePayload(
-              `The ${limitLabel} scheduling-call limit is reached. Do not accept a new booking confirmation; politely close the scheduling call.`,
+              options.script?.limitNotice ?? `The ${limitLabel} scheduling-call limit is reached. Do not accept a new booking confirmation; politely close the scheduling call.`,
             ),
           );
         } catch (sendError) {
@@ -383,6 +412,10 @@ export function runTelephoneSession(options: {
       });
     };
 
+    // Used only by notify, which the scheduling line does not receive.
+    let responseActive = false;
+    let speakWhenIdle = false;
+
     const failWebSocket = (error: unknown, prefix?: string) => {
       finish("failed", () => websocketFailure(error, prefix));
     };
@@ -401,7 +434,7 @@ export function runTelephoneSession(options: {
       try {
         const args = parseToolArgs(event.arguments);
         let result: unknown;
-        if (name === "check_availability") {
+        if (name === "check_availability" && options.availabilityTool) {
           result = await options.availabilityTool.execute(
             { date: asOptionalString(args.date), timezone: asOptionalString(args.timezone) },
             { referenceTime: options.referenceTime },
@@ -475,6 +508,7 @@ export function runTelephoneSession(options: {
               sessionUpdatePayload(
                 options.availabilityTool,
                 options.booking,
+                options.script,
                 maxDurationMs,
                 options.referenceTime ?? new Date(),
               ),
@@ -494,10 +528,32 @@ export function runTelephoneSession(options: {
           sendWhileActive(JSON.stringify({ type: "response.create" }));
           break;
         }
+        case "response.created": {
+          responseActive = true;
+          break;
+        }
         case "response.done":
         case "output_audio_buffer.cleared":
         case "conversation.item.truncated": {
+          if (event.type === "response.done") {
+            responseActive = false;
+          }
           bookingCall?.observe(event);
+          if (speakWhenIdle && !responseActive) {
+            speakWhenIdle = false;
+            sendWhileActive(JSON.stringify({ type: "response.create" }));
+          }
+          break;
+        }
+        case "input_audio_buffer.speech_started":
+        case "input_audio_buffer.speech_stopped":
+        case "input_audio_buffer.committed":
+        case "conversation.item.input_audio_transcription.completed":
+        case "conversation.item.input_audio_transcription.failed": {
+          // Caller speech reaches a tool only on a line that asked for it.
+          if (options.script?.inputTranscriptionModel) {
+            bookingCall?.observe(event);
+          }
           break;
         }
         case "response.function_call_arguments.done": {
@@ -505,6 +561,12 @@ export function runTelephoneSession(options: {
           break;
         }
         case "error": {
+          // A notice can race the provider's own answer to the caller. That
+          // answer already carries the notice, so the call goes on.
+          const code = (event.error as { code?: unknown } | undefined)?.code;
+          if (options.script && code === "conversation_already_has_active_response") {
+            break;
+          }
           finish("failed", "Provider error");
           break;
         }
@@ -515,6 +577,23 @@ export function runTelephoneSession(options: {
       bookingCall = options.booking?.openCall({
         callId: options.callId,
         referenceTime: options.referenceTime,
+        ...(options.script
+          ? {
+              callerNumber: options.callerNumber,
+              notify: (text: string, { speak }: { speak: boolean }) => {
+                try {
+                  sendWhileActive(durationNoticePayload(text));
+                  if (speak && responseActive) {
+                    speakWhenIdle = true;
+                  } else if (speak) {
+                    sendWhileActive(JSON.stringify({ type: "response.create" }));
+                  }
+                } catch (error) {
+                  failWebSocket(error);
+                }
+              },
+            }
+          : {}),
       });
     } catch {
       finish("failed", COORDINATOR_ERROR_MESSAGE, 0);
@@ -539,7 +618,7 @@ export function runTelephoneSession(options: {
           warningSent = true;
           sendWhileActive(
             durationNoticePayload(
-              `The ${limitLabel} scheduling-call limit approaches. Briefly warn the caller, wrap up the current point, and do not start a new booking confirmation.`,
+              options.script?.warningNotice ?? `The ${limitLabel} scheduling-call limit approaches. Briefly warn the caller, wrap up the current point, and do not start a new booking confirmation.`,
             ),
           );
           sendWhileActive(JSON.stringify({ type: "response.create" }));
