@@ -161,11 +161,16 @@ On the host, credential and selection files live under
   replace the current proposal. Distinct fragments of
   one source are joined. A later fragment is appended unless it already
   contains the text held for that source, in which case the fragment is
-  kept. A repeated fragment can extend a field that already ends where it
-  is appended. A field that appears only across that join does not count
-  unless the repeated fragment is one code point that finishes the field,
-  and a field opened only at the repeated fragment's leading edge does not
-  count. An output-audio done transcript that is a small edit of the
+  kept. The provider may stream the Readback one word at a time, and speech
+  repeats its own words ("two PM to two thirty PM"), so a streamed fragment of
+  at most one word is always the next piece of speech, even when that word was
+  already said. A longer repeated fragment may be earlier text sent again. It
+  can extend a field that already ends where it is appended. A field that
+  appears only across that join, or only inside or at the leading edge of the
+  repeated fragment, does not count. It does count once an unbroken done
+  transcript or completed response payload states exactly the joined text,
+  ignoring outer whitespace.
+  An output-audio done transcript that is a small edit of the
   streamed deltas is appended even when one string contains the other, and
   that join is a repeated-fragment join. When that appended copy contains
   the streamed deltas, a later fragment that contains the copy replaces

@@ -112,6 +112,39 @@ describe("controlled inbound call with appointment booking", () => {
     expect(google.writes).toHaveLength(1);
   });
 
+  it("books from a readback streamed one word at a time with no final transcript", async () => {
+    const sockets: FakeRealtimeSocket[] = [];
+    const google = fakeGoogleCalendar({});
+    const referenceTime = new Date("2026-12-01T18:37:00Z");
+    const { manager } = createBookingManager(sockets, google, undefined, undefined, referenceTime);
+    const socket = await openTelephoneSession(sockets, manager, {
+      callId: "call-word-readback",
+      webhookId: "evt_word_readback",
+    });
+    await toolRoundTrip(socket, "tool-propose", "propose_appointment", {
+      callerName: "Jordan Smith",
+      callbackNumber: "+15551234567",
+      callbackConfirmed: true,
+      date: "2026-12-04",
+      startTime: "14:00",
+    });
+    const proposed = toolOutputs(socket)[0] as { proposalId: string; readback: string };
+    const responseId = "resp-word-readback";
+    for (const delta of proposed.readback.match(/\s*\S+/g) ?? []) {
+      socket.receive({ type: "response.output_audio_transcript.delta", response_id: responseId, delta });
+    }
+    socket.receive({ type: "response.output_audio_transcript.done", response_id: responseId });
+    receiveAssistantResponse(socket, { responseId });
+    await toolRoundTrip(socket, "tool-confirm", "confirm_appointment", {
+      confirmed: true,
+      proposalId: proposed.proposalId,
+    });
+    socket.close();
+
+    expect(toolOutputs(socket)[1]).toMatchObject({ status: "booked", eventExists: true });
+    expect(google.writes).toHaveLength(1);
+  });
+
   it("books one appointment through the telephone flow after explicit confirmation", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const google = fakeGoogleCalendar({});
