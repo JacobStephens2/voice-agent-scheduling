@@ -92,6 +92,7 @@ The scheduler is deliberately isolated from Jacob's existing voice agent, with i
 - [Operating procedure](docs/deployment/operations.md)
 - [Production acceptance campaign](docs/deployment/production-acceptance.md)
 - [Telephone path setup](docs/deployment/telephone-path-setup.md)
+- [Trip line setup](docs/deployment/trip-line.md), a second line that is off by default
 - [Maintenance, restart, backup, and retention](docs/deployment/maintenance.md)
 - [Google Calendar authorization and calendar selection](docs/deployment/calendar-setup.md)
 - [Accepted design, connection options, and acceptance scenarios](docs/design/appointment-scheduling.md)

@@ -31,6 +31,7 @@ import {
   runTelephoneSession,
   type AvailabilityTool,
   type BookingTool,
+  type CallScript,
   type ConnectWebSocket,
   type RealtimeSocket,
   type SessionOutcome,
@@ -75,8 +76,10 @@ export interface CallLifecycleManager {
 export interface CallLifecycleManagerOptions {
   readonly webhookSecret: string;
   readonly apiKey: string;
-  readonly availabilityTool: AvailabilityTool;
+  readonly availabilityTool?: AvailabilityTool;
   readonly booking?: BookingTool;
+  /** Set for a line other than the scheduling line. */
+  readonly script?: CallScript;
   /**
    * The process's shared appointment ledger, the same instance the booking
    * tool writes. Built from `dataDir` when absent.
@@ -243,6 +246,8 @@ export function createCallLifecycleManager(
         apiKey: options.apiKey,
         availabilityTool: options.availabilityTool,
         booking: options.booking,
+        script: options.script,
+        callerNumber: allocation.callerNumber,
         connectWebSocket,
         hangupCall,
         maxDurationMs: maxCallDurationMs,
