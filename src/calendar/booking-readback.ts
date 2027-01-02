@@ -44,6 +44,7 @@ type ReadbackState =
 
 interface ReadbackTarget {
   readonly patterns: readonly FieldPattern[];
+  readonly corrections: readonly CorrectionCheck[];
   state: ReadbackState;
 }
 
@@ -57,11 +58,11 @@ export function createBookingReadback(): BookingReadback {
       if (fields.callerName.length + (fields.purpose?.length ?? 0) > READBACK_TRANSCRIPT_LIMIT) {
         return readbackTooLong();
       }
-      const { sentence, patterns } = prepareSpokenReadback(fields, referenceTime);
+      const { sentence, patterns, corrections } = prepareSpokenReadback(fields, referenceTime);
       if (sentence.length > READBACK_TRANSCRIPT_LIMIT) {
         return readbackTooLong();
       }
-      target = { patterns, state: uncovered(patterns) };
+      target = { patterns, corrections, state: uncovered(patterns) };
       return { status: "installed", sentence };
     },
     missingFields() {
@@ -387,7 +388,8 @@ interface TranscriptWitness {
 
 /**
  * Only an eligible witness can finish Readback. Once it does, a cutoff
- * can name any copy that independently covered every field.
+ * can name any copy that independently covered every field. A correction
+ * counts from any copy, even one that is not eligible.
  */
 function assessCompletedResponse(
   target: ReadbackTarget,
@@ -419,6 +421,15 @@ function assessCompletedResponse(
   }
   if (!best) return target.state;
   if (best.length) return { status: "incomplete", missing: best };
+  const corrected = target.corrections
+    .filter(({ isCorrected }) => sources.some((source) => isCorrected(source.text)))
+    .flatMap(({ fields }) => fields);
+  if (corrected.length) {
+    return {
+      status: "incomplete",
+      missing: target.patterns.map(({ field }) => field).filter((field) => corrected.includes(field)),
+    };
+  }
   return { status: "finished", handleId, responseId: responseId || undefined, itemIds: [...itemIds] };
 }
 
@@ -483,6 +494,16 @@ interface FieldPattern {
   readonly accepts?: (text: string, before: string, after: string) => boolean;
 }
 
+/**
+ * Finds a field that the agent stated correctly and then gave another value.
+ * It reads the text without join provenance, so a correction inside a repeated
+ * fragment still counts.
+ */
+interface CorrectionCheck {
+  readonly fields: readonly ReadbackField[];
+  readonly isCorrected: (text: string) => boolean;
+}
+
 const DIGITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const SMALL_NUMBERS = [
   ...DIGITS, "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
@@ -524,6 +545,27 @@ const FOLLOWING_RANGE_END = new RegExp(`^${RANGE_CONNECTOR}${CLOCK_PATTERN}`, "i
 const TIMEZONE_PATTERN = `Eastern(?:${WORD_SPACE}Time|${WORD_SPACE}(?:[a-z]+${WORD_SPACE}){1,3}Time)?`;
 const EASTERN = new RegExp(`^Eastern(?:${WORD_SPACE}Time)?$`, "iu");
 
+// Any value the agent could state for a field, used only to find corrections.
+const MERIDIEM = meridiemPattern("[ap]");
+const ANY_CLOCK = mentionPattern(
+  `noon|midday|midnight|${CLOCK_PATTERN}|[0-9]{1,2}:[0-9]{2}|${CARDINAL_PATTERN}${WORD_SPACE}${OCLOCK}`,
+);
+const ANY_WEEKDAY = "(?:Sun|Mon|Tues|Wednes|Thurs|Fri|Satur)day";
+const ANY_MONTH = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
+const ANY_DAY = `(?:[0-9]{1,2}(?:st|nd|rd|th)?|${ORDINALS.slice(1).reverse().join("|").replaceAll("-", WORD_SPACE)}|${CARDINAL_PATTERN})${FIELD_END}`;
+const ANY_MONTH_DAY = `(?:${ANY_MONTH}${WORD_SPACE}(?:the${WORD_SPACE})?${ANY_DAY}|(?:the${WORD_SPACE})?${ANY_DAY}${WORD_SPACE}of${WORD_SPACE}${ANY_MONTH})`;
+const ANY_DATE = mentionPattern(`(?:${ANY_WEEKDAY}${FIELD_SPACE})?${ANY_MONTH_DAY}|${ANY_WEEKDAY}`);
+const ANY_PHONE = mentionPattern(PHONE_PATTERN);
+// A spoken date and hour can run together as up to eight digits.
+const PHONE_DIGITS = 9;
+const ANY_TIMEZONE = mentionPattern(
+  `${TIMEZONE_PATTERN}|(?:Central|Mountain|Pacific|Atlantic|Alaska|Hawaii)(?:${WORD_SPACE}(?:Standard|Daylight))?${WORD_SPACE}Time|UTC|GMT|(?<=${MERIDIEM}[.,]?\\s+)(?:Central|Mountain|Pacific)`,
+);
+// Mentions are short, so only the nearby words decide how one was meant.
+const MENTION_CONTEXT = 60;
+const TAKEN_BACK = /\b(?:instead of|rather than|not|no longer)\s+(?:(?:at|from|on)\s+)?$/iu;
+const STATED_AS_END = /\b(?:end(?:s|ing)?(?:\s+time)?(?:\s+is)?|until|till|through)[\s:,]*(?:(?:at|by)\s+)?$/iu;
+
 function prepareSpokenReadback(fields: ReadbackFields, referenceTime: Date) {
   const year = Number(fields.date.slice(0, 4));
   const day = Number(fields.date.slice(8));
@@ -552,7 +594,148 @@ function prepareSpokenReadback(fields: ReadbackFields, referenceTime: Date) {
   if (fields.purpose) {
     patterns.push(fieldPattern("purpose", textPattern(fields.purpose)));
   }
-  return { sentence: fields.purpose ? `${sentence}. Purpose: ${fields.purpose}` : sentence, patterns };
+
+  const callerWords = [fields.callerName, fields.purpose ?? ""].map((words) => mentionPattern(textPattern(words)));
+  const fullDate = new RegExp(`^(?:${datePattern})${FIELD_END}`, "iu");
+  const sameDate = new RegExp(`^(?:${weekday}${FIELD_SPACE})?(?:${monthFirst}|${dayFirst})${yearPattern(year, false)}`, "iu");
+  const sameWeekday = new RegExp(`^${weekday}$`, "iu");
+  const corrections: CorrectionCheck[] = [
+    {
+      fields: ["callbackNumber"],
+      isCorrected: (text) => isValueCorrected(text, ANY_PHONE, callerWords, ({ spoken }) => {
+        if (callback.accepts(spoken)) return "stated";
+        return phoneDigits(spoken).length < PHONE_DIGITS ? "unrelated" : "different";
+      }),
+    },
+    {
+      fields: ["date"],
+      isCorrected: (text) => isValueCorrected(text, ANY_DATE, callerWords, ({ spoken, after }) => {
+        if (fullDate.test(spoken + after)) return "stated";
+        return sameWeekday.test(spoken) || sameDate.test(spoken + after) ? "unrelated" : "different";
+      }),
+    },
+    {
+      fields: ["startTime", "endTime"],
+      isCorrected: (text) => areTimesCorrected(text, callerWords, minuteOfDay(fields.startTime), minuteOfDay(fields.endTime)),
+    },
+    {
+      fields: ["timezone"],
+      isCorrected: (text) => isValueCorrected(text, ANY_TIMEZONE, callerWords, ({ spoken }) =>
+        /^Eastern/iu.test(spoken) ? "stated" : "different"),
+    },
+  ];
+  return { sentence: fields.purpose ? `${sentence}. Purpose: ${fields.purpose}` : sentence, patterns, corrections };
+}
+
+interface Mention {
+  readonly spoken: string;
+  readonly before: string;
+  readonly after: string;
+  /** Inside the caller's name or purpose, which may hold any value. */
+  readonly isCallerWords: boolean;
+}
+
+function mentionPattern(source: string): RegExp {
+  return new RegExp(`${FIELD_START}(?:${source})${FIELD_END}`, "giu");
+}
+
+function findMentions(text: string, pattern: RegExp, callerWords: readonly RegExp[]): Mention[] {
+  const quoted = callerWords.flatMap((words) => [...text.matchAll(words)])
+    .map((match) => ({ start: match.index, end: match.index + match[0].length }));
+  return [...text.matchAll(pattern)].map((match) => {
+    const start = match.index;
+    const end = start + match[0].length;
+    return {
+      spoken: match[0],
+      before: text.slice(Math.max(0, start - MENTION_CONTEXT), start),
+      after: text.slice(end, end + MENTION_CONTEXT),
+      isCallerWords: quoted.some((quote) => start < quote.end && quote.start < end),
+    };
+  });
+}
+
+/** True when the last full statement of a value is followed by a different one. */
+function isValueCorrected(
+  text: string,
+  pattern: RegExp,
+  callerWords: readonly RegExp[],
+  compare: (mention: Mention) => "stated" | "different" | "unrelated",
+): boolean {
+  let corrected = false;
+  let stated = false;
+  for (const mention of findMentions(text, pattern, callerWords)) {
+    const verdict = compare(mention);
+    if (verdict === "stated" && !TAKEN_BACK.test(mention.before)) {
+      stated = true;
+      corrected = false;
+    } else if (verdict !== "unrelated" && !mention.isCallerWords) {
+      corrected = stated;
+    }
+  }
+  return corrected;
+}
+
+/**
+ * The two times share one kind of mention, so they are read as a pair. Another
+ * time cancels the pair until both are stated again. The end time alone, as in
+ * "actually, two thirty PM", moves the start unless it is stated as the end.
+ */
+function areTimesCorrected(text: string, callerWords: readonly RegExp[], start: number, end: number): boolean {
+  let everStated = false;
+  let startStated = false;
+  let endStated = false;
+  let followsStart = false;
+  for (const mention of findMentions(text, ANY_CLOCK, callerWords)) {
+    const minutes = clockMinutes(mention.spoken);
+    if (!minutes.length) {
+      // An unreadable time may be a garbled start, so an end time can follow it.
+      followsStart = true;
+      continue;
+    }
+    const asEnd = STATED_AS_END.test(mention.before) || PRECEDING_RANGE_START.test(mention.before);
+    const asStart = FOLLOWING_RANGE_END.test(mention.after);
+    const takenBack = TAKEN_BACK.test(mention.before);
+    const isStart: boolean = minutes.includes(start) && !asEnd && !takenBack;
+    const isEnd: boolean = minutes.includes(end) && !asStart && !takenBack &&
+      (asEnd || followsStart || !(startStated && endStated));
+    if (!isStart && !isEnd) {
+      if (mention.isCallerWords) continue;
+      startStated = false;
+      endStated = false;
+    }
+    startStated ||= isStart;
+    endStated ||= isEnd;
+    followsStart = isStart && !mention.isCallerWords;
+    everStated ||= startStated && endStated;
+  }
+  return everStated && !(startStated && endStated);
+}
+
+function minuteOfDay(time: string): number {
+  return Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+}
+
+/** Minutes of the day a spoken clock time can mean. Both halves when AM/PM is left out. */
+function clockMinutes(spoken: string): number[] {
+  const text = spoken.toLowerCase();
+  if (text === "noon" || text === "midday") return [12 * 60];
+  if (text === "midnight") return [0];
+  const meridiem = /([ap])[.\s]*m$/u.exec(text);
+  const numbers: number[] = [];
+  let afterTens = false;
+  for (const word of text.slice(0, meridiem?.index).match(/[0-9]+|[a-z]+/gu) ?? []) {
+    const value = /^[0-9]/u.test(word) ? Number(word)
+      : TENS.includes(word) ? TENS.indexOf(word) * 10 : SMALL_NUMBERS.indexOf(word);
+    if (value === -1) continue;
+    if (afterTens && value > 0 && value < 10) numbers.push((numbers.pop() ?? 0) + value);
+    else numbers.push(value);
+    afterTens = TENS.includes(word);
+  }
+  const [hour = -1, minute = 0] = numbers;
+  if (hour < 0 || hour > 23 || minute > 59) return [];
+  const morning = (hour % 12) * 60 + minute;
+  if (meridiem) return hour < 1 || hour > 12 ? [] : [meridiem[1] === "a" ? morning : morning + 12 * 60];
+  return hour < 1 || hour > 12 ? [hour * 60 + minute] : [morning, morning + 12 * 60];
 }
 
 function fieldPattern(field: ReadbackField, source: string, accepts?: FieldPattern["accepts"]): FieldPattern {
@@ -659,12 +842,16 @@ function callbackReadback(e164: string) {
   return {
     spoken,
     accepts(text: string): boolean {
-      const parts = text.toLowerCase().match(/[0-9]+|[a-z]+/g) ?? [];
-      const received = parts.filter((part) => part !== "plus").map((part) => {
-        const digit = DIGIT_WORDS.indexOf(part);
-        return digit === -1 ? part : String(digit % 10);
-      }).join("");
+      const received = phoneDigits(text);
       return received === digits || Boolean(national && !/^(?:\+|plus)/i.test(text) && received === digits.slice(1));
     },
   };
+}
+
+function phoneDigits(text: string): string {
+  const parts = text.toLowerCase().match(/[0-9]+|[a-z]+/g) ?? [];
+  return parts.filter((part) => part !== "plus").map((part) => {
+    const digit = DIGIT_WORDS.indexOf(part);
+    return digit === -1 ? part : String(digit % 10);
+  }).join("");
 }
