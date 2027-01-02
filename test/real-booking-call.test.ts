@@ -145,6 +145,43 @@ describe("controlled inbound call with appointment booking", () => {
     expect(google.writes).toHaveLength(1);
   });
 
+  it("creates no event when the agent corrects the time after the readback, then books after a fresh one", async () => {
+    const sockets: FakeRealtimeSocket[] = [];
+    const google = fakeGoogleCalendar({});
+    const referenceTime = new Date("2026-12-01T18:37:00Z");
+    const { manager } = createBookingManager(sockets, google, undefined, undefined, referenceTime);
+    const socket = await openTelephoneSession(sockets, manager, {
+      callId: "call-corrected-readback",
+      webhookId: "evt_corrected_readback",
+    });
+    await toolRoundTrip(socket, "tool-propose", "propose_appointment", {
+      callerName: "Jordan Smith",
+      callbackNumber: "+15551234567",
+      callbackConfirmed: true,
+      date: "2026-12-04",
+      startTime: "14:00",
+    });
+    const proposed = toolOutputs(socket)[0] as { proposalId: string; readback: string };
+    const confirmation = { confirmed: true, proposalId: proposed.proposalId };
+    receiveAssistantResponse(socket, {
+      responseId: "resp-corrected",
+      transcriptDelta: `${proposed.readback}. Actually, it's twelve PM.`,
+    });
+    await toolRoundTrip(socket, "tool-confirm-corrected", "confirm_appointment", confirmation);
+    expect(toolOutputs(socket)[1]).toMatchObject({
+      status: "readback_incomplete",
+      missingFields: ["startTime", "endTime"],
+    });
+    expect(google.writes).toEqual([]);
+
+    receiveAssistantResponse(socket, { responseId: "resp-fresh", transcriptDelta: `${proposed.readback}.` });
+    await toolRoundTrip(socket, "tool-confirm-fresh", "confirm_appointment", confirmation);
+    socket.close();
+
+    expect(toolOutputs(socket)[2]).toMatchObject({ status: "booked", eventExists: true });
+    expect(google.writes).toHaveLength(1);
+  });
+
   it("books one appointment through the telephone flow after explicit confirmation", async () => {
     const sockets: FakeRealtimeSocket[] = [];
     const google = fakeGoogleCalendar({});

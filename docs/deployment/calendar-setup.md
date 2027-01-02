@@ -146,6 +146,12 @@ On the host, credential and selection files live under
   digits, the date with weekday and any required year, both times with
   AM/PM, Eastern Time or Eastern, and every word of the name and optional
   purpose in order. A field inside a longer word or number does not count.
+  The last statement of the date, times, timezone and callback number must be
+  the correct one. If either copy of the response goes on to state a different
+  value, those fields are reported missing until the agent states them in full
+  again. Values mentioned before the Readback, and values inside the caller's
+  name or purpose, are not corrections. A change to the name or purpose, or a
+  bare number such as "make it three", is not detected.
   The transcript is taken from that response's `response.output_audio_transcript`
   events and from the completed response payload. Those are two sources of
   that response. Each source is retained only up to 2,000 characters.
